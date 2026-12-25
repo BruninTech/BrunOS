@@ -7,6 +7,8 @@
 #include "arch/idt.h"
 #include "drivers/console.h"
 #include "drivers/fb.h"
+#include "drivers/pic.h"
+#include "drivers/pit.h"
 #include "drivers/serial.h"
 #include "lib/kprintf.h"
 
@@ -77,8 +79,51 @@ static void draw_header(void) {
 
     fb_draw_string(58, 16, "BrunOS 64", white, bar_bg);
     if (w > 220) {
-        fb_draw_string(w - 112, 16, "Milestone 2", tile_br, bar_bg);
+        fb_draw_string(w - 112, 16, "Milestone 3", tile_br, bar_bg);
     }
+}
+
+static void draw_clock_card_frame(uint64_t x, uint64_t y, uint64_t w, uint64_t h) {
+    uint32_t card_bg = fb_pack_rgb(0x1E, 0x29, 0x3B);
+    uint32_t accent  = fb_pack_rgb(0x00, 0xA4, 0xEF);
+    uint32_t border  = fb_pack_rgb(0x33, 0x41, 0x55);
+    uint32_t title   = fb_pack_rgb(0x38, 0xBD, 0xF8);
+
+    fb_fill_rect(x, y, w, h, card_bg);
+    fb_fill_rect(x, y, w, 2, accent);
+    fb_fill_rect(x, y + h - 1, w, 1, border);
+    fb_fill_rect(x, y, 1, h, border);
+    fb_fill_rect(x + w - 1, y, 1, h, border);
+
+    fb_draw_string(x + 20, y + 16, "LIVE SYSTEM CLOCK (PIT @ 1000 Hz)", title, card_bg);
+}
+
+static void update_clock_card(uint64_t x, uint64_t y) {
+    uint32_t card_bg = fb_pack_rgb(0x1E, 0x29, 0x3B);
+    uint32_t fg      = fb_pack_rgb(0xF8, 0xFA, 0xFC);
+    uint32_t muted   = fb_pack_rgb(0x9C, 0xA3, 0xAF);
+
+    uint64_t ms    = pit_uptime_ms();
+    uint64_t ticks = pit_ticks();
+    uint64_t secs  = ms / 1000ULL;
+    uint64_t rem   = ms % 1000ULL;
+    uint64_t mins  = secs / 60ULL;
+    uint64_t hrs   = mins / 60ULL;
+
+    char line[64];
+    ksnprintf(line, sizeof(line),
+              "Uptime   : %02lu:%02lu:%02lu.%03lu  (%lu ms)          ",
+              hrs, mins % 60ULL, secs % 60ULL, rem, ms);
+    fb_draw_string(x + 20, y + 44, line, fg, card_bg);
+
+    ksnprintf(line, sizeof(line),
+              "PIT Ticks: %lu                              ", ticks);
+    fb_draw_string(x + 20, y + 66, line, fg, card_bg);
+
+    ksnprintf(line, sizeof(line),
+              "Spurious : IRQ7=%lu   IRQ15=%lu              ",
+              pic_spurious_irq7_count(), pic_spurious_irq15_count());
+    fb_draw_string(x + 20, y + 88, line, muted, card_bg);
 }
 
 void kmain(void) {
@@ -163,7 +208,42 @@ void kmain(void) {
     kprintf("[OK] GDT + TSS loaded (kernel/user descriptors + IST1 for #DF)\n");
     idt_init();
     kprintf("[OK] IDT loaded (256 entries, 32 exception handlers)\n");
-    kprintf("[OK] Milestone 2 complete: GDT, IDT, exception handlers, panic screen.\n");
+    pic_init();
+    kprintf("[OK] PIC remapped (IRQ 0-7 -> 32-39, IRQ 8-15 -> 40-47, spurious 7/15 handled)\n");
+    pit_init(1000);
+    kprintf("[OK] PIT initialized at %u Hz (1 ms tick, divisor %u)\n",
+            pit_frequency(), pit_divisor());
 
-    halt_forever();
+    __asm__ volatile("sti");
+    pit_sleep_ms(100);
+    kprintf("[OK] Timer verified: 100 ms sleep elapsed (uptime %lu ms, ticks %lu)\n",
+            pit_uptime_ms(), pit_ticks());
+    kprintf("[OK] Milestone 3 complete: PIC remapped, PIT 1000 Hz, millisecond clock.\n");
+
+    const uint64_t card_x = 24;
+    const uint64_t card_y = 440;
+    const uint64_t card_w = 540;
+    const uint64_t card_h = 116;
+    draw_clock_card_frame(card_x, card_y, card_w, card_h);
+    update_clock_card(card_x, card_y);
+
+    uint64_t last_ui_ms = pit_uptime_ms();
+    uint64_t last_log_ms = last_ui_ms;
+    for (;;) {
+        __asm__ volatile("hlt");
+        uint64_t now = pit_uptime_ms();
+        if (now - last_ui_ms >= 25) {
+            update_clock_card(card_x, card_y);
+            last_ui_ms = now;
+        }
+        if (now - last_log_ms >= 5000) {
+            char msg[128];
+            ksnprintf(msg, sizeof(msg),
+                      "[CLOCK] uptime=%lu ms ticks=%lu spurious7=%lu spurious15=%lu\n",
+                      now, pit_ticks(),
+                      pic_spurious_irq7_count(), pic_spurious_irq15_count());
+            serial_puts(msg);
+            last_log_ms = now;
+        }
+    }
 }

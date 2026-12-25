@@ -4,20 +4,41 @@
 #include "drivers/console.h"
 #include "drivers/serial.h"
 
-static void emit_char(char c) {
+struct print_sink {
+    void (*putc)(char c, void *ctx);
+    void *ctx;
+};
+
+static void kout_putc(char c, void *ctx) {
+    (void)ctx;
     serial_putc(c);
     if (console_ready()) {
         console_putc(c);
     }
 }
 
-static void emit_padding(char pad, int count) {
+struct buf_ctx {
+    char *buf;
+    size_t size;
+    size_t pos;
+};
+
+static void buf_putc(char c, void *ctx) {
+    struct buf_ctx *b = (struct buf_ctx *)ctx;
+    if (b->size > 0 && b->pos + 1 < b->size) {
+        b->buf[b->pos] = c;
+    }
+    b->pos++;
+}
+
+static void emit_padding(const struct print_sink *sink, char pad, int count) {
     while (count-- > 0) {
-        emit_char(pad);
+        sink->putc(pad, sink->ctx);
     }
 }
 
-static void emit_uint(uint64_t val, uint32_t base, int uppercase, int width, char pad) {
+static void emit_uint(const struct print_sink *sink, uint64_t val, uint32_t base,
+                      int uppercase, int width, char pad) {
     static const char digits_lower[] = "0123456789abcdef";
     static const char digits_upper[] = "0123456789ABCDEF";
     const char *digits = uppercase ? digits_upper : digits_lower;
@@ -35,19 +56,19 @@ static void emit_uint(uint64_t val, uint32_t base, int uppercase, int width, cha
     }
 
     if (width > len) {
-        emit_padding(pad, width - len);
+        emit_padding(sink, pad, width - len);
     }
     while (len > 0) {
-        emit_char(buf[--len]);
+        sink->putc(buf[--len], sink->ctx);
     }
 }
 
-static void emit_int(int64_t val, int width, char pad) {
+static void emit_int(const struct print_sink *sink, int64_t val, int width, char pad) {
     if (val < 0) {
         uint64_t mag = (uint64_t)(-(val + 1)) + 1u;
         if (pad == '0') {
-            emit_char('-');
-            emit_uint(mag, 10, 0, (width > 0) ? width - 1 : 0, '0');
+            sink->putc('-', sink->ctx);
+            emit_uint(sink, mag, 10, 0, (width > 0) ? width - 1 : 0, '0');
         } else {
             char tmp[24];
             int len = 0;
@@ -57,19 +78,19 @@ static void emit_int(int64_t val, int width, char pad) {
                 v /= 10;
             }
             if (width > len + 1) {
-                emit_padding(' ', width - (len + 1));
+                emit_padding(sink, ' ', width - (len + 1));
             }
-            emit_char('-');
+            sink->putc('-', sink->ctx);
             while (len > 0) {
-                emit_char(tmp[--len]);
+                sink->putc(tmp[--len], sink->ctx);
             }
         }
     } else {
-        emit_uint((uint64_t)val, 10, 0, width, pad);
+        emit_uint(sink, (uint64_t)val, 10, 0, width, pad);
     }
 }
 
-static void emit_string(const char *s, int width) {
+static void emit_string(const struct print_sink *sink, const char *s, int width) {
     if (s == (const char *)0) {
         s = "(null)";
     }
@@ -78,17 +99,17 @@ static void emit_string(const char *s, int width) {
         len++;
     }
     while (*s != '\0') {
-        emit_char(*s++);
+        sink->putc(*s++, sink->ctx);
     }
     if (width > len) {
-        emit_padding(' ', width - len);
+        emit_padding(sink, ' ', width - len);
     }
 }
 
-void kvprintf(const char *fmt, va_list ap) {
+static void format_with_sink(const struct print_sink *sink, const char *fmt, va_list ap) {
     while (*fmt != '\0') {
         if (*fmt != '%') {
-            emit_char(*fmt++);
+            sink->putc(*fmt++, sink->ctx);
             continue;
         }
         fmt++;
@@ -116,51 +137,56 @@ void kvprintf(const char *fmt, va_list ap) {
 
         switch (*fmt) {
         case '%':
-            emit_char('%');
+            sink->putc('%', sink->ctx);
             break;
         case 'c':
-            emit_char((char)va_arg(ap, int));
+            sink->putc((char)va_arg(ap, int), sink->ctx);
             break;
         case 's':
-            emit_string(va_arg(ap, const char *), width);
+            emit_string(sink, va_arg(ap, const char *), width);
             break;
         case 'd':
         case 'i': {
             int64_t val = is_long ? va_arg(ap, int64_t) : (int64_t)va_arg(ap, int);
-            emit_int(val, width, pad);
+            emit_int(sink, val, width, pad);
             break;
         }
         case 'u': {
             uint64_t val = is_long ? va_arg(ap, uint64_t) : (uint64_t)va_arg(ap, unsigned int);
-            emit_uint(val, 10, 0, width, pad);
+            emit_uint(sink, val, 10, 0, width, pad);
             break;
         }
         case 'x': {
             uint64_t val = is_long ? va_arg(ap, uint64_t) : (uint64_t)va_arg(ap, unsigned int);
-            emit_uint(val, 16, 0, width, pad);
+            emit_uint(sink, val, 16, 0, width, pad);
             break;
         }
         case 'X': {
             uint64_t val = is_long ? va_arg(ap, uint64_t) : (uint64_t)va_arg(ap, unsigned int);
-            emit_uint(val, 16, 1, width, pad);
+            emit_uint(sink, val, 16, 1, width, pad);
             break;
         }
         case 'p': {
             uint64_t ptr = (uint64_t)(uintptr_t)va_arg(ap, void *);
-            emit_char('0');
-            emit_char('x');
-            emit_uint(ptr, 16, 0, 16, '0');
+            sink->putc('0', sink->ctx);
+            sink->putc('x', sink->ctx);
+            emit_uint(sink, ptr, 16, 0, 16, '0');
             break;
         }
         case '\0':
             return;
         default:
-            emit_char('%');
-            emit_char(*fmt);
+            sink->putc('%', sink->ctx);
+            sink->putc(*fmt, sink->ctx);
             break;
         }
         fmt++;
     }
+}
+
+void kvprintf(const char *fmt, va_list ap) {
+    struct print_sink sink = { .putc = kout_putc, .ctx = NULL };
+    format_with_sink(&sink, fmt, ap);
 }
 
 void kprintf(const char *fmt, ...) {
@@ -168,4 +194,23 @@ void kprintf(const char *fmt, ...) {
     va_start(ap, fmt);
     kvprintf(fmt, ap);
     va_end(ap);
+}
+
+int kvsnprintf(char *buf, size_t size, const char *fmt, va_list ap) {
+    struct buf_ctx ctx = { .buf = buf, .size = size, .pos = 0 };
+    struct print_sink sink = { .putc = buf_putc, .ctx = &ctx };
+    format_with_sink(&sink, fmt, ap);
+    if (size > 0) {
+        size_t term = (ctx.pos < size) ? ctx.pos : (size - 1);
+        buf[term] = '\0';
+    }
+    return (int)ctx.pos;
+}
+
+int ksnprintf(char *buf, size_t size, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int ret = kvsnprintf(buf, size, fmt, ap);
+    va_end(ap);
+    return ret;
 }

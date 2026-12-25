@@ -5,7 +5,7 @@ ISO="build/brunos64.iso"
 SERIAL_LOG="serial.log"
 MON_SOCK="/tmp/brunos-mon.sock"
 SCREEN_PPM="build/screen.ppm"
-EXPECTED="${1:-[OK] Milestone 2 complete}"
+EXPECTED="${1:-[OK] Milestone 3 complete}"
 SCREEN_PNG="${2:-build/screen.png}"
 TIMEOUT_SEC=15
 
