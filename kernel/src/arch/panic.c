@@ -6,6 +6,7 @@
 #include "drivers/fb.h"
 #include "drivers/serial.h"
 #include "lib/kprintf.h"
+#include "proc/sched.h"
 
 static volatile int g_in_panic = 0;
 
@@ -193,6 +194,20 @@ void panic_exception(const struct interrupt_frame *frame) {
     kprintf("System halted. Reboot or inspect serial log / GDB.\n");
 
     halt_forever();
+}
+
+void user_handle_exception(const struct interrupt_frame *frame) {
+    uint64_t cr2 = read_cr2();
+    uint64_t vec = frame->vector;
+    const char *mnemonic = (vec < 32) ? g_exceptions[vec].mnemonic : "INT";
+    const char *name     = (vec < 32) ? g_exceptions[vec].name     : "Unknown Exception";
+
+    kprintf("[USER CRASH] Process '%s' (pid=%lu) killed by #%lu (%s - %s) at RIP=0x%016lx err=0x%lx CR2=0x%016lx\n",
+            thread_current_name(), thread_current_id(),
+            vec, mnemonic, name,
+            frame->rip, frame->error_code, cr2);
+
+    thread_exit_with_status(-(int)(128u + vec));
 }
 
 void kernel_panic(const char *message) {

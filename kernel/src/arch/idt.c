@@ -65,6 +65,10 @@ void isr_dispatch(struct interrupt_frame *frame) {
     }
 
     if (vec < 32) {
+        if ((frame->cs & 3u) == 3u) {
+            user_handle_exception(frame);
+            return;
+        }
         panic_exception(frame);
         return;
     }

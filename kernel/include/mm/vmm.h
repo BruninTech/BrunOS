@@ -2,6 +2,7 @@
 #define BRUNOS_MM_VMM_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "limine.h"
 
@@ -12,6 +13,8 @@
 #define VMM_FLAG_PCD      (1ULL << 4)
 #define VMM_FLAG_NX       (1ULL << 63)
 
+/* Lower-half canonical user virtual address limit (exclusive). */
+#define USER_ADDR_LIMIT    0x0000800000000000ULL
 /* Kernel heap virtual region (PML4 index 384, shared across all address spaces). */
 #define KHEAP_BASE         0xFFFFC00000000000ULL
 /* Guarded kernel stacks virtual region (PML4 index 416, shared across all address spaces). */
@@ -35,6 +38,8 @@ void vmm_switch_space(struct vmm_space *space);
 bool vmm_map_page(struct vmm_space *space, uint64_t virt, uint64_t phys, uint64_t flags);
 bool vmm_unmap_page(struct vmm_space *space, uint64_t virt, uint64_t *out_phys);
 uint64_t vmm_virt_to_phys(struct vmm_space *space, uint64_t virt);
+bool vmm_check_user_page(struct vmm_space *space, uint64_t virt, bool write);
+bool vmm_validate_user_range(struct vmm_space *space, const void *ptr, size_t len, bool write);
 bool vmm_nx_enabled(void);
 uint64_t vmm_cr3(void);
 

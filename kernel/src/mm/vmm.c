@@ -233,6 +233,68 @@ uint64_t vmm_virt_to_phys(struct vmm_space *space, uint64_t virt) {
     return result;
 }
 
+bool vmm_check_user_page(struct vmm_space *space, uint64_t virt, bool write) {
+    if (space == NULL || space->pml4_phys == 0 || virt >= USER_ADDR_LIMIT) {
+        return false;
+    }
+
+    uint64_t irq_flags = spin_lock_irqsave(&g_vmm_lock);
+    size_t pml4_idx = (size_t)((virt >> 39) & 0x1FFULL);
+    size_t pdpt_idx = (size_t)((virt >> 30) & 0x1FFULL);
+    size_t pd_idx   = (size_t)((virt >> 21) & 0x1FFULL);
+    size_t pt_idx   = (size_t)((virt >> 12) & 0x1FFULL);
+    bool ok = false;
+
+    uint64_t req = VMM_FLAG_PRESENT | VMM_FLAG_USER;
+    uint64_t *pml4 = phys_to_table(space->pml4_phys);
+    if ((pml4[pml4_idx] & req) == req) {
+        uint64_t *pdpt = phys_to_table(pml4[pml4_idx] & PTE_ADDR_MASK);
+        uint64_t pdpte = pdpt[pdpt_idx];
+        if ((pdpte & req) == req && !(pdpte & PTE_PS_FLAG)) {
+            uint64_t *pd = phys_to_table(pdpte & PTE_ADDR_MASK);
+            uint64_t pde = pd[pd_idx];
+            if ((pde & req) == req && !(pde & PTE_PS_FLAG)) {
+                uint64_t *pt = phys_to_table(pde & PTE_ADDR_MASK);
+                uint64_t pte = pt[pt_idx];
+                uint64_t leaf_req = write ? (req | VMM_FLAG_WRITABLE) : req;
+                if ((pte & leaf_req) == leaf_req) {
+                    ok = true;
+                }
+            }
+        }
+    }
+
+    spin_unlock_irqrestore(&g_vmm_lock, irq_flags);
+    return ok;
+}
+
+bool vmm_validate_user_range(struct vmm_space *space, const void *ptr, size_t len, bool write) {
+    if (len == 0) {
+        return true;
+    }
+    if (space == NULL || ptr == NULL) {
+        return false;
+    }
+    uint64_t start = (uint64_t)(uintptr_t)ptr;
+    uint64_t end = start + (uint64_t)len;
+    if (end < start || start >= USER_ADDR_LIMIT || end > USER_ADDR_LIMIT) {
+        return false;
+    }
+
+    uint64_t page = align_down(start, PAGE_SIZE);
+    uint64_t last_page = align_down(end - 1ULL, PAGE_SIZE);
+    for (;;) {
+        if (!vmm_check_user_page(space, page, write)) {
+            return false;
+        }
+        if (page == last_page) {
+            break;
+        }
+        page += PAGE_SIZE;
+    }
+    return true;
+}
+
 static void map_range(struct vmm_space *space, uint64_t virt_start, uint64_t virt_end,
                       uint64_t phys_start, uint64_t flags) {
     uint64_t v = align_down(virt_start, PAGE_SIZE);

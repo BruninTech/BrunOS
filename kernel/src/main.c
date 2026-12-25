@@ -3,6 +3,7 @@
 #include <stdint.h>
 
 #include "limine.h"
+#include "arch/fpu.h"
 #include "arch/gdt.h"
 #include "arch/idt.h"
 #include "drivers/console.h"
@@ -22,6 +23,8 @@
 #include "mm/vmm.h"
 #include "proc/sched.h"
 #include "proc/sched_test.h"
+#include "proc/syscall.h"
+#include "proc/user_test.h"
 
 /* Limine base revision and requests (delimited by start/end markers). */
 __attribute__((used, section(".limine_requests_start")))
@@ -61,6 +64,13 @@ static volatile struct limine_memmap_request memmap_request = {
 __attribute__((used, section(".limine_requests")))
 static volatile struct limine_executable_address_request exec_addr_request = {
     .id = LIMINE_EXECUTABLE_ADDRESS_REQUEST_ID,
+    .revision = 0,
+    .response = NULL
+};
+
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_module_request module_request = {
+    .id = LIMINE_MODULE_REQUEST_ID,
     .revision = 0,
     .response = NULL
 };
@@ -236,7 +246,7 @@ static void draw_header(void) {
     fb_draw_string(58, 16, "BrunOS 64  |  PS/2 Input Test", g_ui.c.white, g_ui.c.bar_bg);
 
     char badge[32];
-    ksnprintf(badge, sizeof(badge), "[%s]  Milestone 6", kbd_layout_name(kbd_get_layout()));
+    ksnprintf(badge, sizeof(badge), "[%s]  Milestone 7", kbd_layout_name(kbd_get_layout()));
     size_t blen = strlen(badge);
     uint64_t bx = (w > blen * FONT_WIDTH + 24) ? (w - blen * FONT_WIDTH - 24) : 24;
     fb_draw_string(bx, 16, badge, tile_br, g_ui.c.bar_bg);
@@ -648,6 +658,7 @@ static void init_thread(void *arg) {
     (void)arg;
 
     sched_run_tests();
+    user_run_tests(module_request.response);
 
     ui_init_layout();
     draw_full_dashboard();
@@ -743,6 +754,11 @@ void kmain(void) {
     kprintf("[OK] PS/2 initialized: keyboard=%s (default), mouse=%s (IRQ1 + IRQ12)\n",
             kbd_layout_name(kbd_get_layout()),
             ps2_mouse_present() ? "present" : "missing");
+
+    fpu_init();
+    kprintf("[OK] FPU/SSE enabled (OSFXSR + OSXMMEXCPT, clean fxsave template)\n");
+    syscall_init();
+    kprintf("[OK] SYSCALL/SYSRET enabled (STAR/LSTAR/FMASK + canonical check)\n");
 
     sched_init();
     if (thread_create("init", init_thread, NULL) == UINT64_MAX) {

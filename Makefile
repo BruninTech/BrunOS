@@ -22,6 +22,20 @@ ASFLAGS := -f elf64 -g -F dwarf
 
 LDFLAGS := -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 -T kernel/linker.ld
 
+USER_CFLAGS := --target=x86_64-elf -Wall -Wextra -Werror -std=gnu11 -g -O2 \
+               -ffreestanding -fno-stack-protector -fno-stack-check -fno-lto -fno-PIC \
+               -m64 -march=x86-64 -msse -msse2 -mno-red-zone \
+               -Iuser/libc/include
+
+USER_LDFLAGS := -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 -T user/linker.ld
+
+USER_LIBC_SRCS := $(shell find user/libc/src -type f -name '*.c' | sort)
+USER_LIBC_OBJS := $(patsubst user/libc/src/%.c,build/obj/user/libc/%.o,$(USER_LIBC_SRCS))
+USER_CRT0_OBJ := build/obj/user/libc/crt0.asm.o
+
+USER_TEST_NAMES := hello float_a float_b crash_div0 crash_kmem bad_syscall
+USER_TEST_ELFS := $(patsubst %,build/user/tests/%.elf,$(USER_TEST_NAMES))
+
 .PHONY: all run debug test clean
 
 all: $(ISO)
@@ -41,10 +55,27 @@ $(KERNEL_ELF): $(KERNEL_OBJS) $(KERNEL_ASM_OBJS) kernel/linker.ld
 	@mkdir -p $(dir $@)
 	$(LD) $(LDFLAGS) $(KERNEL_OBJS) $(KERNEL_ASM_OBJS) -o $@
 
-$(ISO): $(KERNEL_ELF) boot/limine.conf $(LIMINE_TOOL)
+$(USER_CRT0_OBJ): user/libc/src/crt0.asm
+	@mkdir -p $(dir $@)
+	$(AS) $(ASFLAGS) $< -o $@
+
+build/obj/user/libc/%.o: user/libc/src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+build/obj/user/tests/%.o: user/tests/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+build/user/tests/%.elf: build/obj/user/tests/%.o $(USER_CRT0_OBJ) $(USER_LIBC_OBJS) user/linker.ld
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) $(USER_CRT0_OBJ) $< $(USER_LIBC_OBJS) -o $@
+
+$(ISO): $(KERNEL_ELF) $(USER_TEST_ELFS) boot/limine.conf $(LIMINE_TOOL)
 	rm -rf $(ISO_ROOT)
-	mkdir -p $(ISO_ROOT)/boot/limine
+	mkdir -p $(ISO_ROOT)/boot/limine $(ISO_ROOT)/tests
 	cp $(KERNEL_ELF) $(ISO_ROOT)/boot/brunos64.elf
+	cp $(USER_TEST_ELFS) $(ISO_ROOT)/tests/
 	cp boot/limine.conf $(ISO_ROOT)/boot/limine/limine.conf
 	cp $(LIMINE_DIR)/limine-bios.sys $(ISO_ROOT)/boot/limine/limine-bios.sys
 	cp $(LIMINE_DIR)/limine-bios-cd.bin $(ISO_ROOT)/boot/limine/limine-bios-cd.bin

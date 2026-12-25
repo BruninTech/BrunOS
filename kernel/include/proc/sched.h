@@ -2,7 +2,9 @@
 #define BRUNOS_PROC_SCHED_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
+#include "mm/vmm.h"
 
 typedef void (*thread_fn_t)(void *arg);
 
@@ -15,12 +17,22 @@ enum thread_state {
 
 void sched_init(void);
 uint64_t thread_create(const char *name, thread_fn_t entry, void *arg);
+uint64_t thread_create_user(const char *name,
+                            struct vmm_space *space,
+                            uint64_t entry,
+                            uint64_t user_rsp,
+                            uint64_t brk_base);
 void sched_start(void) __attribute__((noreturn));
 
 void thread_yield(void);
 void thread_sleep_ms(uint64_t ms);
 void thread_exit(void) __attribute__((noreturn));
+void thread_exit_with_status(int status) __attribute__((noreturn));
 bool thread_join(uint64_t tid);
+bool thread_join_status(uint64_t tid, int *out_status);
+
+struct vmm_space *thread_current_space(void);
+uint64_t thread_sbrk(intptr_t increment);
 
 void sched_reap_zombies(void);
 void sched_tick(void);

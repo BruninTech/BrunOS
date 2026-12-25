@@ -1,6 +1,7 @@
 #include "proc/sched.h"
 
 #include <stddef.h>
+#include "arch/fpu.h"
 #include "arch/gdt.h"
 #include "arch/panic.h"
 #include "arch/spinlock.h"
@@ -9,14 +10,19 @@
 #include "mm/heap.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
+#include "proc/syscall.h"
 
 #define SCHED_TIME_SLICE_MS 10u
 #define KSTACK_MAX_SLOTS    256u
 #define KSTACK_PAGES        4u /* 16 KiB usable stack per thread */
 #define KSTACK_SLOT_PAGES   (1u + KSTACK_PAGES) /* 1 unmapped guard page + 4 stack pages */
 #define KSTACK_SLOT_SIZE    ((uint64_t)KSTACK_SLOT_PAGES * PAGE_SIZE)
+#define EXIT_HIST_SIZE      64u
+#define USER_BRK_LIMIT      0x0000700000000000ULL
 
 struct thread {
+    /* Must remain at offset 0 for 16-byte alignment required by fxsave/fxrstor. */
+    uint8_t fpu_state[FPU_STATE_SIZE] __attribute__((aligned(16)));
     uint64_t tid;
     char name[24];
     enum thread_state state;
@@ -25,13 +31,28 @@ struct thread {
     uint32_t stack_slot;
     uint64_t wake_ms;
     uint32_t slice_remaining;
+    bool is_user;
+    struct vmm_space *space;
+    uint64_t user_entry;
+    uint64_t user_rsp;
+    uint64_t brk_base;
+    uint64_t brk_cur;
+    int exit_status;
     struct thread *all_next;
     struct thread *ready_next;
+};
+
+struct exit_record {
+    uint64_t tid;
+    int status;
+    bool valid;
 };
 
 extern void context_switch(uint64_t *old_rsp, uint64_t new_rsp);
 extern void context_enter(uint64_t new_rsp) __attribute__((noreturn));
 extern void thread_trampoline(void);
+extern void user_thread_trampoline(void);
+extern void enter_userspace(uint64_t entry_rip, uint64_t user_rsp) __attribute__((noreturn));
 
 static spinlock_t g_sched_lock = SPINLOCK_INIT;
 static volatile bool g_started = false;
@@ -47,8 +68,15 @@ static uint64_t g_context_switches = 0;
 static uint64_t g_preempt_count = 0;
 static uint64_t g_reaped_count = 0;
 
+static struct exit_record g_exit_hist[EXIT_HIST_SIZE];
+static uint32_t g_exit_hist_idx = 0;
+
 static uint8_t g_kstack_bitmap[KSTACK_MAX_SLOTS / 8u];
 static spinlock_t g_kstack_lock = SPINLOCK_INIT;
+
+static inline uint64_t align_up_page(uint64_t val) {
+    return (val + PAGE_SIZE - 1ULL) & ~(PAGE_SIZE - 1ULL);
+}
 
 static bool kstack_alloc(uint32_t *out_slot, uint64_t *out_top) {
     uint64_t flags = spin_lock_irqsave(&g_kstack_lock);
@@ -154,6 +182,13 @@ static void copy_name(char dst[24], const char *src) {
     dst[i] = '\0';
 }
 
+static void record_exit_locked(uint64_t tid, int status) {
+    g_exit_hist[g_exit_hist_idx].tid = tid;
+    g_exit_hist[g_exit_hist_idx].status = status;
+    g_exit_hist[g_exit_hist_idx].valid = true;
+    g_exit_hist_idx = (g_exit_hist_idx + 1u) % EXIT_HIST_SIZE;
+}
+
 static void idle_thread_entry(void *arg) {
     (void)arg;
     for (;;) {
@@ -167,6 +202,21 @@ void thread_entry_wrapper(thread_fn_t entry, void *arg) {
     spin_unlock_irqrestore(&g_sched_lock, 0x202ULL);
     entry(arg);
     thread_exit();
+}
+
+void user_thread_entry_wrapper(void) {
+    struct thread *t = g_current;
+    uint64_t entry = t->user_entry;
+    uint64_t user_rsp = t->user_rsp;
+    struct vmm_space *space = t->space;
+
+    vmm_switch_space(space);
+    gdt_set_rsp0(t->stack_top);
+    syscall_set_kernel_rsp(t->stack_top);
+
+    /* Release g_sched_lock while keeping IF=0 until iretq restores 0x202. */
+    spin_unlock_irqrestore(&g_sched_lock, 0x002ULL);
+    enter_userspace(entry, user_rsp);
 }
 
 static void wake_sleepers_locked(uint64_t now_ms) {
@@ -212,13 +262,28 @@ static void schedule_locked(void) {
     next->slice_remaining = SCHED_TIME_SLICE_MS;
     g_current = next;
     g_context_switches++;
+
+    /* Save/restore FPU + SSE state across every context switch. */
+    fpu_save(prev->fpu_state);
+    fpu_restore(next->fpu_state);
+
+    /* Switch address space when moving between processes or kernel threads. */
+    struct vmm_space *prev_space = prev->space ? prev->space : vmm_kernel_space();
+    struct vmm_space *next_space = next->space ? next->space : vmm_kernel_space();
+    if (next_space != prev_space) {
+        vmm_switch_space(next_space);
+    }
+
     gdt_set_rsp0(next->stack_top);
+    syscall_set_kernel_rsp(next->stack_top);
 
     context_switch(&prev->rsp, next->rsp);
 }
 
 void sched_init(void) {
     memset(g_kstack_bitmap, 0, sizeof(g_kstack_bitmap));
+    memset(g_exit_hist, 0, sizeof(g_exit_hist));
+    g_exit_hist_idx = 0;
     g_all_list = NULL;
     g_ready_head = NULL;
     g_ready_tail = NULL;
@@ -242,40 +307,92 @@ void sched_init(void) {
     }
 }
 
-uint64_t thread_create(const char *name, thread_fn_t entry, void *arg) {
-    if (entry == NULL) {
-        return UINT64_MAX;
-    }
-
+static struct thread *alloc_thread_base(const char *name) {
     struct thread *t = (struct thread *)kmalloc(sizeof(struct thread));
     if (t == NULL) {
-        return UINT64_MAX;
+        return NULL;
+    }
+    if (((uintptr_t)t & 0xFULL) != 0) {
+        kernel_panic("sched: thread control block is not 16-byte aligned for fxsave");
     }
 
     uint32_t slot = 0;
     uint64_t stack_top = 0;
     if (!kstack_alloc(&slot, &stack_top)) {
         kfree(t);
-        return UINT64_MAX;
+        return NULL;
     }
 
     memset(t, 0, sizeof(*t));
+    fpu_init_state(t->fpu_state);
     copy_name(t->name, name);
     t->state = THREAD_READY;
     t->stack_slot = slot;
     t->stack_top = stack_top;
     t->slice_remaining = SCHED_TIME_SLICE_MS;
+    return t;
+}
 
-    /* Initial frame matching context_switch/context_enter pop order:
-     *   ret -> thread_trampoline (with rsp == stack_top, 16-byte aligned) */
-    uint64_t *sp = (uint64_t *)(uintptr_t)stack_top;
+uint64_t thread_create(const char *name, thread_fn_t entry, void *arg) {
+    if (entry == NULL) {
+        return UINT64_MAX;
+    }
+
+    struct thread *t = alloc_thread_base(name);
+    if (t == NULL) {
+        return UINT64_MAX;
+    }
+
+    uint64_t *sp = (uint64_t *)(uintptr_t)t->stack_top;
     *(--sp) = (uint64_t)(uintptr_t)thread_trampoline;
-    *(--sp) = 0;                              /* rbp */
-    *(--sp) = 0;                              /* rbx */
-    *(--sp) = (uint64_t)(uintptr_t)entry;     /* r12 */
-    *(--sp) = (uint64_t)(uintptr_t)arg;       /* r13 */
-    *(--sp) = 0;                              /* r14 */
-    *(--sp) = 0;                              /* r15 */
+    *(--sp) = 0;                          /* rbp */
+    *(--sp) = 0;                          /* rbx */
+    *(--sp) = (uint64_t)(uintptr_t)entry; /* r12 */
+    *(--sp) = (uint64_t)(uintptr_t)arg;   /* r13 */
+    *(--sp) = 0;                          /* r14 */
+    *(--sp) = 0;                          /* r15 */
+    t->rsp = (uint64_t)(uintptr_t)sp;
+
+    uint64_t flags = spin_lock_irqsave(&g_sched_lock);
+    t->tid = g_next_tid++;
+    t->all_next = g_all_list;
+    g_all_list = t;
+    ready_push_locked(t);
+    uint64_t tid = t->tid;
+    spin_unlock_irqrestore(&g_sched_lock, flags);
+
+    return tid;
+}
+
+uint64_t thread_create_user(const char *name,
+                            struct vmm_space *space,
+                            uint64_t entry,
+                            uint64_t user_rsp,
+                            uint64_t brk_base) {
+    if (space == NULL) {
+        return UINT64_MAX;
+    }
+
+    struct thread *t = alloc_thread_base(name);
+    if (t == NULL) {
+        return UINT64_MAX;
+    }
+
+    t->is_user = true;
+    t->space = space;
+    t->user_entry = entry;
+    t->user_rsp = user_rsp;
+    t->brk_base = brk_base;
+    t->brk_cur = brk_base;
+
+    uint64_t *sp = (uint64_t *)(uintptr_t)t->stack_top;
+    *(--sp) = (uint64_t)(uintptr_t)user_thread_trampoline;
+    *(--sp) = 0; /* rbp */
+    *(--sp) = 0; /* rbx */
+    *(--sp) = 0; /* r12 */
+    *(--sp) = 0; /* r13 */
+    *(--sp) = 0; /* r14 */
+    *(--sp) = 0; /* r15 */
     t->rsp = (uint64_t)(uintptr_t)sp;
 
     uint64_t flags = spin_lock_irqsave(&g_sched_lock);
@@ -304,7 +421,13 @@ void sched_start(void) {
     g_current = next;
     g_started = true;
     g_context_switches++;
+
+    fpu_restore(next->fpu_state);
+    if (next->space != NULL) {
+        vmm_switch_space(next->space);
+    }
     gdt_set_rsp0(next->stack_top);
+    syscall_set_kernel_rsp(next->stack_top);
 
     /* Abandon Limine's boot stack permanently and enter the first thread. */
     context_enter(next->rsp);
@@ -373,8 +496,10 @@ void thread_sleep_ms(uint64_t ms) {
     spin_unlock_irqrestore(&g_sched_lock, flags);
 }
 
-void thread_exit(void) {
+void thread_exit_with_status(int status) {
     (void)spin_lock_irqsave(&g_sched_lock);
+    g_current->exit_status = status;
+    record_exit_locked(g_current->tid, status);
     g_current->state = THREAD_DEAD;
     schedule_locked();
     kernel_panic("thread_exit: scheduler returned to dead thread");
@@ -383,27 +508,112 @@ void thread_exit(void) {
     }
 }
 
-bool thread_join(uint64_t tid) {
+void thread_exit(void) {
+    thread_exit_with_status(0);
+}
+
+bool thread_join_status(uint64_t tid, int *out_status) {
     for (;;) {
         uint64_t flags = spin_lock_irqsave(&g_sched_lock);
         bool done = true;
+        int status = 0;
+
         struct thread *t = g_all_list;
         while (t != NULL) {
             if (t->tid == tid) {
                 if (t->state != THREAD_DEAD) {
                     done = false;
+                } else {
+                    status = t->exit_status;
                 }
                 break;
             }
             t = t->all_next;
         }
+
+        if (done && t == NULL) {
+            for (uint32_t i = 0; i < EXIT_HIST_SIZE; i++) {
+                if (g_exit_hist[i].valid && g_exit_hist[i].tid == tid) {
+                    status = g_exit_hist[i].status;
+                    break;
+                }
+            }
+        }
         spin_unlock_irqrestore(&g_sched_lock, flags);
 
         if (done) {
+            if (out_status != NULL) {
+                *out_status = status;
+            }
             return true;
         }
         thread_yield();
     }
+}
+
+bool thread_join(uint64_t tid) {
+    return thread_join_status(tid, NULL);
+}
+
+struct vmm_space *thread_current_space(void) {
+    return (g_current != NULL) ? g_current->space : NULL;
+}
+
+uint64_t thread_sbrk(intptr_t increment) {
+    struct thread *t = g_current;
+    if (t == NULL || !t->is_user || t->space == NULL) {
+        return (uint64_t)-1;
+    }
+
+    uint64_t old_brk = t->brk_cur;
+    if (increment == 0) {
+        return old_brk;
+    }
+
+    int64_t inc = (int64_t)increment;
+    if (inc > 0) {
+        if ((uint64_t)inc > USER_BRK_LIMIT - old_brk) {
+            return (uint64_t)-1;
+        }
+        uint64_t new_brk = old_brk + (uint64_t)inc;
+        uint64_t map_start = align_up_page(old_brk);
+        uint64_t map_end = align_up_page(new_brk);
+        uint64_t uflags = VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_USER | VMM_FLAG_NX;
+
+        for (uint64_t va = map_start; va < map_end; va += PAGE_SIZE) {
+            uint64_t phys = pmm_alloc_page_zeroed();
+            if (phys == 0 || !vmm_map_page(t->space, va, phys, uflags)) {
+                if (phys != 0) {
+                    pmm_free_page(phys);
+                }
+                for (uint64_t u = map_start; u < va; u += PAGE_SIZE) {
+                    uint64_t p = 0;
+                    if (vmm_unmap_page(t->space, u, &p)) {
+                        pmm_free_page(p);
+                    }
+                }
+                return (uint64_t)-1;
+            }
+        }
+        t->brk_cur = new_brk;
+        return old_brk;
+    }
+
+    uint64_t dec = (uint64_t)(-inc);
+    if (dec > old_brk - t->brk_base) {
+        return (uint64_t)-1;
+    }
+    uint64_t new_brk = old_brk - dec;
+    uint64_t unmap_start = align_up_page(new_brk);
+    uint64_t unmap_end = align_up_page(old_brk);
+    for (uint64_t va = unmap_start; va < unmap_end; va += PAGE_SIZE) {
+        uint64_t phys = 0;
+        if (vmm_unmap_page(t->space, va, &phys)) {
+            pmm_free_page(phys);
+        }
+    }
+    t->brk_cur = new_brk;
+    return old_brk;
 }
 
 void sched_reap_zombies(void) {
@@ -426,6 +636,11 @@ void sched_reap_zombies(void) {
     while (reap_list != NULL) {
         struct thread *t = reap_list;
         reap_list = t->all_next;
+
+        if (t->space != NULL) {
+            vmm_destroy_space(t->space);
+            t->space = NULL;
+        }
         kstack_free(t->stack_slot);
         kfree(t);
 
