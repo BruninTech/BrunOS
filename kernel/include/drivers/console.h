@@ -8,5 +8,6 @@ void console_set_color(uint32_t fg, uint32_t bg);
 void console_putc(char c);
 void console_puts(const char *s);
 int console_ready(void);
+void console_force_unlock(void);
 
 #endif

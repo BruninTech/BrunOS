@@ -2,8 +2,10 @@
 
 #include <stdbool.h>
 #include "arch/panic.h"
+#include "arch/spinlock.h"
 #include "lib/string.h"
 
+static spinlock_t g_pmm_lock = SPINLOCK_INIT;
 static uint8_t *g_bitmap = NULL;
 static uint64_t g_bitmap_bytes = 0;
 static uint64_t g_total_pages = 0;
@@ -129,32 +131,34 @@ void pmm_init(const struct limine_memmap_response *memmap, uint64_t hhdm_offset)
 }
 
 uint64_t pmm_alloc_page(void) {
-    if (g_free_pages == 0) {
-        return 0;
-    }
+    uint64_t flags = spin_lock_irqsave(&g_pmm_lock);
+    uint64_t result = 0;
 
-    for (uint64_t pass = 0; pass < 2; pass++) {
-        uint64_t start = (pass == 0) ? g_next_hint : 1;
-        uint64_t end   = (pass == 0) ? g_total_pages : g_next_hint;
+    if (g_free_pages > 0) {
+        for (uint64_t pass = 0; pass < 2 && result == 0; pass++) {
+            uint64_t start = (pass == 0) ? g_next_hint : 1;
+            uint64_t end   = (pass == 0) ? g_total_pages : g_next_hint;
 
-        /* Fast word-skip when 8 consecutive pages are used. */
-        uint64_t p = start;
-        while (p < end) {
-            if ((p & 7ULL) == 0 && (p + 8ULL) <= end && g_bitmap[p >> 3] == 0xFF) {
-                p += 8ULL;
-                continue;
+            uint64_t p = start;
+            while (p < end) {
+                if ((p & 7ULL) == 0 && (p + 8ULL) <= end && g_bitmap[p >> 3] == 0xFF) {
+                    p += 8ULL;
+                    continue;
+                }
+                if (!bitmap_test(p)) {
+                    bitmap_set(p);
+                    g_free_pages--;
+                    g_next_hint = (p + 1 < g_total_pages) ? (p + 1) : 1;
+                    result = p * PAGE_SIZE;
+                    break;
+                }
+                p++;
             }
-            if (!bitmap_test(p)) {
-                bitmap_set(p);
-                g_free_pages--;
-                g_next_hint = (p + 1 < g_total_pages) ? (p + 1) : 1;
-                return p * PAGE_SIZE;
-            }
-            p++;
         }
     }
 
-    return 0;
+    spin_unlock_irqrestore(&g_pmm_lock, flags);
+    return result;
 }
 
 uint64_t pmm_alloc_page_zeroed(void) {
@@ -173,35 +177,39 @@ uint64_t pmm_alloc_pages(size_t count) {
     if (count == 1) {
         return pmm_alloc_page();
     }
-    if (g_free_pages < count) {
-        return 0;
-    }
 
-    uint64_t run = 0;
-    uint64_t run_start = 1;
-    for (uint64_t p = 1; p < g_total_pages; p++) {
-        if (!bitmap_test(p)) {
-            if (run == 0) {
-                run_start = p;
-            }
-            run++;
-            if (run == count) {
-                for (uint64_t i = 0; i < count; i++) {
-                    bitmap_set(run_start + i);
+    uint64_t flags = spin_lock_irqsave(&g_pmm_lock);
+    uint64_t result = 0;
+
+    if (g_free_pages >= count) {
+        uint64_t run = 0;
+        uint64_t run_start = 1;
+        for (uint64_t p = 1; p < g_total_pages; p++) {
+            if (!bitmap_test(p)) {
+                if (run == 0) {
+                    run_start = p;
                 }
-                g_free_pages -= count;
-                g_next_hint = (run_start + count < g_total_pages) ? (run_start + count) : 1;
-                return run_start * PAGE_SIZE;
+                run++;
+                if (run == count) {
+                    for (uint64_t i = 0; i < count; i++) {
+                        bitmap_set(run_start + i);
+                    }
+                    g_free_pages -= count;
+                    g_next_hint = (run_start + count < g_total_pages) ? (run_start + count) : 1;
+                    result = run_start * PAGE_SIZE;
+                    break;
+                }
+            } else {
+                run = 0;
             }
-        } else {
-            run = 0;
         }
     }
 
-    return 0;
+    spin_unlock_irqrestore(&g_pmm_lock, flags);
+    return result;
 }
 
-void pmm_free_page(uint64_t phys) {
+static void pmm_free_page_locked(uint64_t phys) {
     if (phys == 0 || (phys & (PAGE_SIZE - 1ULL)) != 0) {
         kernel_panic("PMM free failed: null or unaligned physical address");
     }
@@ -220,14 +228,32 @@ void pmm_free_page(uint64_t phys) {
     }
 }
 
+void pmm_free_page(uint64_t phys) {
+    uint64_t flags = spin_lock_irqsave(&g_pmm_lock);
+    pmm_free_page_locked(phys);
+    spin_unlock_irqrestore(&g_pmm_lock, flags);
+}
+
 void pmm_free_pages(uint64_t phys, size_t count) {
+    uint64_t flags = spin_lock_irqsave(&g_pmm_lock);
     for (size_t i = 0; i < count; i++) {
-        pmm_free_page(phys + (uint64_t)i * PAGE_SIZE);
+        pmm_free_page_locked(phys + (uint64_t)i * PAGE_SIZE);
     }
+    spin_unlock_irqrestore(&g_pmm_lock, flags);
 }
 
 uint64_t pmm_total_usable_pages(void) { return g_usable_pages; }
-uint64_t pmm_free_page_count(void)    { return g_free_pages; }
-uint64_t pmm_used_page_count(void)    { return g_usable_pages - g_free_pages; }
+uint64_t pmm_free_page_count(void) {
+    uint64_t flags = spin_lock_irqsave(&g_pmm_lock);
+    uint64_t v = g_free_pages;
+    spin_unlock_irqrestore(&g_pmm_lock, flags);
+    return v;
+}
+uint64_t pmm_used_page_count(void) {
+    uint64_t flags = spin_lock_irqsave(&g_pmm_lock);
+    uint64_t v = g_usable_pages - g_free_pages;
+    spin_unlock_irqrestore(&g_pmm_lock, flags);
+    return v;
+}
 uint64_t pmm_hhdm_offset(void)        { return g_hhdm_offset; }
 uint64_t pmm_bitmap_bytes(void)       { return g_bitmap_bytes; }

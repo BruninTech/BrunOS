@@ -13,7 +13,9 @@
 #define VMM_FLAG_NX       (1ULL << 63)
 
 /* Kernel heap virtual region (PML4 index 384, shared across all address spaces). */
-#define KHEAP_BASE 0xFFFFC00000000000ULL
+#define KHEAP_BASE         0xFFFFC00000000000ULL
+/* Guarded kernel stacks virtual region (PML4 index 416, shared across all address spaces). */
+#define KSTACK_REGION_BASE 0xFFFFD00000000000ULL
 
 struct vmm_space {
     uint64_t pml4_phys;

@@ -1,8 +1,11 @@
 #include "lib/kprintf.h"
 
 #include <stdint.h>
+#include "arch/spinlock.h"
 #include "drivers/console.h"
 #include "drivers/serial.h"
+
+static spinlock_t g_kprintf_lock = SPINLOCK_INIT;
 
 struct print_sink {
     void (*putc)(char c, void *ctx);
@@ -192,8 +195,14 @@ static void format_with_sink(const struct print_sink *sink, const char *fmt, va_
 }
 
 void kvprintf(const char *fmt, va_list ap) {
+    uint64_t flags = spin_lock_irqsave(&g_kprintf_lock);
     struct print_sink sink = { .putc = kout_putc, .ctx = NULL };
     format_with_sink(&sink, fmt, ap);
+    spin_unlock_irqrestore(&g_kprintf_lock, flags);
+}
+
+void kprintf_force_unlock(void) {
+    spin_force_unlock(&g_kprintf_lock);
 }
 
 void kprintf(const char *fmt, ...) {

@@ -134,6 +134,9 @@ void panic_exception(const struct interrupt_frame *frame) {
         halt_forever();
     }
     g_in_panic = 1;
+    kprintf_force_unlock();
+    serial_force_unlock();
+    console_force_unlock();
 
     uint64_t cr0 = read_cr0();
     uint64_t cr2 = read_cr2();
@@ -200,6 +203,9 @@ void kernel_panic(const char *message) {
         halt_forever();
     }
     g_in_panic = 1;
+    kprintf_force_unlock();
+    serial_force_unlock();
+    console_force_unlock();
 
     uint32_t bg, fg, accent, muted;
     draw_panic_banner(&bg, &fg, &accent, &muted);

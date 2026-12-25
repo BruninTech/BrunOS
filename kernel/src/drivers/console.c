@@ -1,7 +1,10 @@
 #include "drivers/console.h"
 
+#include "arch/spinlock.h"
 #include "drivers/fb.h"
 #include "lib/font8x16.h"
+
+static spinlock_t g_console_lock = SPINLOCK_INIT;
 
 static uint64_t g_origin_x = 0;
 static uint64_t g_origin_y = 0;
@@ -59,7 +62,7 @@ static void console_newline(void) {
     }
 }
 
-void console_putc(char c) {
+static void console_putc_unlocked(char c) {
     if (!g_ready) {
         return;
     }
@@ -74,7 +77,7 @@ void console_putc(char c) {
     if (c == '\t') {
         uint64_t spaces = 4 - (g_col % 4);
         for (uint64_t i = 0; i < spaces; i++) {
-            console_putc(' ');
+            console_putc_unlocked(' ');
         }
         return;
     }
@@ -97,8 +100,20 @@ void console_putc(char c) {
     }
 }
 
+void console_putc(char c) {
+    uint64_t flags = spin_lock_irqsave(&g_console_lock);
+    console_putc_unlocked(c);
+    spin_unlock_irqrestore(&g_console_lock, flags);
+}
+
 void console_puts(const char *s) {
+    uint64_t flags = spin_lock_irqsave(&g_console_lock);
     while (*s != '\0') {
-        console_putc(*s++);
+        console_putc_unlocked(*s++);
     }
+    spin_unlock_irqrestore(&g_console_lock, flags);
+}
+
+void console_force_unlock(void) {
+    spin_force_unlock(&g_console_lock);
 }

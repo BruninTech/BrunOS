@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include "arch/io.h"
 #include "arch/panic.h"
+#include "arch/spinlock.h"
 #include "lib/string.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
@@ -23,6 +24,7 @@ extern char __rodata_end[];
 extern char __data_start[];
 extern char __data_end[];
 
+static spinlock_t g_vmm_lock = SPINLOCK_INIT;
 static struct vmm_space g_kernel_space;
 static struct vmm_space *g_active_space = NULL;
 static uint64_t g_hhdm_offset = 0;
@@ -98,31 +100,37 @@ bool vmm_map_page(struct vmm_space *space, uint64_t virt, uint64_t phys, uint64_
         return false;
     }
 
+    uint64_t irq_flags = spin_lock_irqsave(&g_vmm_lock);
     size_t pml4_idx = (size_t)((virt >> 39) & 0x1FFULL);
     size_t pdpt_idx = (size_t)((virt >> 30) & 0x1FFULL);
     size_t pd_idx   = (size_t)((virt >> 21) & 0x1FFULL);
     size_t pt_idx   = (size_t)((virt >> 12) & 0x1FFULL);
 
     bool user = (flags & VMM_FLAG_USER) != 0;
+    bool ok = false;
 
     uint64_t *pml4 = phys_to_table(space->pml4_phys);
     uint64_t *pdpt = get_or_alloc_next_table(pml4, pml4_idx, user);
-    if (pdpt == NULL) return false;
-    uint64_t *pd = get_or_alloc_next_table(pdpt, pdpt_idx, user);
-    if (pd == NULL) return false;
-    uint64_t *pt = get_or_alloc_next_table(pd, pd_idx, user);
-    if (pt == NULL) return false;
-
-    uint64_t entry_flags = flags & ~VMM_FLAG_NX;
-    if (flags & VMM_FLAG_NX) {
-        entry_flags |= g_nx_mask;
+    if (pdpt != NULL) {
+        uint64_t *pd = get_or_alloc_next_table(pdpt, pdpt_idx, user);
+        if (pd != NULL) {
+            uint64_t *pt = get_or_alloc_next_table(pd, pd_idx, user);
+            if (pt != NULL) {
+                uint64_t entry_flags = flags & ~VMM_FLAG_NX;
+                if (flags & VMM_FLAG_NX) {
+                    entry_flags |= g_nx_mask;
+                }
+                pt[pt_idx] = (phys & PTE_ADDR_MASK) | entry_flags | VMM_FLAG_PRESENT;
+                if (space == g_active_space) {
+                    invlpg(virt);
+                }
+                ok = true;
+            }
+        }
     }
-    pt[pt_idx] = (phys & PTE_ADDR_MASK) | entry_flags | VMM_FLAG_PRESENT;
 
-    if (space == g_active_space) {
-        invlpg(virt);
-    }
-    return true;
+    spin_unlock_irqrestore(&g_vmm_lock, irq_flags);
+    return ok;
 }
 
 bool vmm_unmap_page(struct vmm_space *space, uint64_t virt, uint64_t *out_phys) {
@@ -133,46 +141,54 @@ bool vmm_unmap_page(struct vmm_space *space, uint64_t virt, uint64_t *out_phys) 
         return false;
     }
 
+    uint64_t irq_flags = spin_lock_irqsave(&g_vmm_lock);
     size_t pml4_idx = (size_t)((virt >> 39) & 0x1FFULL);
     size_t pdpt_idx = (size_t)((virt >> 30) & 0x1FFULL);
     size_t pd_idx   = (size_t)((virt >> 21) & 0x1FFULL);
     size_t pt_idx   = (size_t)((virt >> 12) & 0x1FFULL);
 
+    bool ok = false;
     uint64_t *pml4 = phys_to_table(space->pml4_phys);
-    if (!(pml4[pml4_idx] & VMM_FLAG_PRESENT)) return false;
-    uint64_t *pdpt = phys_to_table(pml4[pml4_idx] & PTE_ADDR_MASK);
-    if (!(pdpt[pdpt_idx] & VMM_FLAG_PRESENT) || (pdpt[pdpt_idx] & PTE_PS_FLAG)) return false;
-    uint64_t *pd = phys_to_table(pdpt[pdpt_idx] & PTE_ADDR_MASK);
-    if (!(pd[pd_idx] & VMM_FLAG_PRESENT) || (pd[pd_idx] & PTE_PS_FLAG)) return false;
-    uint64_t pt_phys = pd[pd_idx] & PTE_ADDR_MASK;
-    uint64_t *pt = phys_to_table(pt_phys);
-    if (!(pt[pt_idx] & VMM_FLAG_PRESENT)) return false;
+    if (pml4[pml4_idx] & VMM_FLAG_PRESENT) {
+        uint64_t *pdpt = phys_to_table(pml4[pml4_idx] & PTE_ADDR_MASK);
+        if ((pdpt[pdpt_idx] & VMM_FLAG_PRESENT) && !(pdpt[pdpt_idx] & PTE_PS_FLAG)) {
+            uint64_t *pd = phys_to_table(pdpt[pdpt_idx] & PTE_ADDR_MASK);
+            if ((pd[pd_idx] & VMM_FLAG_PRESENT) && !(pd[pd_idx] & PTE_PS_FLAG)) {
+                uint64_t pt_phys = pd[pd_idx] & PTE_ADDR_MASK;
+                uint64_t *pt = phys_to_table(pt_phys);
+                if (pt[pt_idx] & VMM_FLAG_PRESENT) {
+                    if (out_phys != NULL) {
+                        *out_phys = pt[pt_idx] & PTE_ADDR_MASK;
+                    }
+                    pt[pt_idx] = 0;
 
-    if (out_phys != NULL) {
-        *out_phys = pt[pt_idx] & PTE_ADDR_MASK;
-    }
-    pt[pt_idx] = 0;
+                    if (space == g_active_space) {
+                        invlpg(virt);
+                    }
 
-    if (space == g_active_space) {
-        invlpg(virt);
-    }
-
-    /* Reclaim the leaf page table if it is now completely empty. */
-    bool empty = true;
-    for (size_t i = 0; i < 512; i++) {
-        if (pt[i] != 0) {
-            empty = false;
-            break;
+                    /* Reclaim the leaf page table if it is now completely empty. */
+                    bool empty = true;
+                    for (size_t i = 0; i < 512; i++) {
+                        if (pt[i] != 0) {
+                            empty = false;
+                            break;
+                        }
+                    }
+                    if (empty) {
+                        pd[pd_idx] = 0;
+                        pmm_free_page(pt_phys);
+                        if (space == g_active_space) {
+                            write_cr3(space->pml4_phys);
+                        }
+                    }
+                    ok = true;
+                }
+            }
         }
     }
-    if (empty) {
-        pd[pd_idx] = 0;
-        pmm_free_page(pt_phys);
-        if (space == g_active_space) {
-            write_cr3(space->pml4_phys);
-        }
-    }
-    return true;
+
+    spin_unlock_irqrestore(&g_vmm_lock, irq_flags);
+    return ok;
 }
 
 uint64_t vmm_virt_to_phys(struct vmm_space *space, uint64_t virt) {
@@ -180,34 +196,41 @@ uint64_t vmm_virt_to_phys(struct vmm_space *space, uint64_t virt) {
         return 0;
     }
 
+    uint64_t irq_flags = spin_lock_irqsave(&g_vmm_lock);
     size_t pml4_idx = (size_t)((virt >> 39) & 0x1FFULL);
     size_t pdpt_idx = (size_t)((virt >> 30) & 0x1FFULL);
     size_t pd_idx   = (size_t)((virt >> 21) & 0x1FFULL);
     size_t pt_idx   = (size_t)((virt >> 12) & 0x1FFULL);
     uint64_t offset = virt & (PAGE_SIZE - 1ULL);
+    uint64_t result = 0;
 
     uint64_t *pml4 = phys_to_table(space->pml4_phys);
-    if (!(pml4[pml4_idx] & VMM_FLAG_PRESENT)) return 0;
-
-    uint64_t *pdpt = phys_to_table(pml4[pml4_idx] & PTE_ADDR_MASK);
-    uint64_t pdpte = pdpt[pdpt_idx];
-    if (!(pdpte & VMM_FLAG_PRESENT)) return 0;
-    if (pdpte & PTE_PS_FLAG) {
-        return (pdpte & 0x000FFFFFC0000000ULL) | (virt & 0x3FFFFFFFULL);
+    if (pml4[pml4_idx] & VMM_FLAG_PRESENT) {
+        uint64_t *pdpt = phys_to_table(pml4[pml4_idx] & PTE_ADDR_MASK);
+        uint64_t pdpte = pdpt[pdpt_idx];
+        if (pdpte & VMM_FLAG_PRESENT) {
+            if (pdpte & PTE_PS_FLAG) {
+                result = (pdpte & 0x000FFFFFC0000000ULL) | (virt & 0x3FFFFFFFULL);
+            } else {
+                uint64_t *pd = phys_to_table(pdpte & PTE_ADDR_MASK);
+                uint64_t pde = pd[pd_idx];
+                if (pde & VMM_FLAG_PRESENT) {
+                    if (pde & PTE_PS_FLAG) {
+                        result = (pde & 0x000FFFFFFFE00000ULL) | (virt & 0x1FFFFFULL);
+                    } else {
+                        uint64_t *pt = phys_to_table(pde & PTE_ADDR_MASK);
+                        uint64_t pte = pt[pt_idx];
+                        if (pte & VMM_FLAG_PRESENT) {
+                            result = (pte & PTE_ADDR_MASK) | offset;
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    uint64_t *pd = phys_to_table(pdpte & PTE_ADDR_MASK);
-    uint64_t pde = pd[pd_idx];
-    if (!(pde & VMM_FLAG_PRESENT)) return 0;
-    if (pde & PTE_PS_FLAG) {
-        return (pde & 0x000FFFFFFFE00000ULL) | (virt & 0x1FFFFFULL);
-    }
-
-    uint64_t *pt = phys_to_table(pde & PTE_ADDR_MASK);
-    uint64_t pte = pt[pt_idx];
-    if (!(pte & VMM_FLAG_PRESENT)) return 0;
-
-    return (pte & PTE_ADDR_MASK) | offset;
+    spin_unlock_irqrestore(&g_vmm_lock, irq_flags);
+    return result;
 }
 
 static void map_range(struct vmm_space *space, uint64_t virt_start, uint64_t virt_end,
@@ -313,11 +336,15 @@ void vmm_init(const struct limine_memmap_response *memmap,
     map_range(&g_kernel_space, rodata_s, rodata_e, (rodata_s - k_vbase) + k_pbase, ro_nx);
     map_range(&g_kernel_space, data_s,   data_e,   (data_s - k_vbase)   + k_pbase, rw_nx);
 
-    /* 3. Pre-allocate kernel heap PDPT so future process spaces share heap growth. */
+    /* 3. Pre-allocate kernel heap and kernel stack PDPTs so all address spaces share them. */
     size_t heap_pml4_idx = (size_t)((KHEAP_BASE >> 39) & 0x1FFULL);
+    size_t stack_pml4_idx = (size_t)((KSTACK_REGION_BASE >> 39) & 0x1FFULL);
     uint64_t *k_pml4 = phys_to_table(g_kernel_space.pml4_phys);
     if (get_or_alloc_next_table(k_pml4, heap_pml4_idx, false) == NULL) {
         kernel_panic("VMM init failed: cannot allocate kernel heap PDPT");
+    }
+    if (get_or_alloc_next_table(k_pml4, stack_pml4_idx, false) == NULL) {
+        kernel_panic("VMM init failed: cannot allocate kernel stack PDPT");
     }
 
     /* 4. Switch CPU to BrunOS 64's own page tables. */
@@ -336,8 +363,10 @@ void vmm_switch_space(struct vmm_space *space) {
     if (space == NULL || space->pml4_phys == 0) {
         kernel_panic("VMM switch failed: invalid address space");
     }
+    uint64_t irq_flags = spin_lock_irqsave(&g_vmm_lock);
     g_active_space = space;
     write_cr3(space->pml4_phys);
+    spin_unlock_irqrestore(&g_vmm_lock, irq_flags);
 }
 
 struct vmm_space *vmm_create_space(void) {
@@ -346,17 +375,21 @@ struct vmm_space *vmm_create_space(void) {
         return NULL;
     }
 
+    uint64_t irq_flags = spin_lock_irqsave(&g_vmm_lock);
     uint64_t pml4_phys = pmm_alloc_page_zeroed();
+    if (pml4_phys != 0) {
+        uint64_t *src = phys_to_table(g_kernel_space.pml4_phys);
+        uint64_t *dst = phys_to_table(pml4_phys);
+        /* Lower half (0..255) is private to the process; upper half (256..511) is kernel. */
+        for (size_t i = 256; i < 512; i++) {
+            dst[i] = src[i];
+        }
+    }
+    spin_unlock_irqrestore(&g_vmm_lock, irq_flags);
+
     if (pml4_phys == 0) {
         kfree(space);
         return NULL;
-    }
-
-    uint64_t *src = phys_to_table(g_kernel_space.pml4_phys);
-    uint64_t *dst = phys_to_table(pml4_phys);
-    /* Lower half (0..255) is private to the process; upper half (256..511) is kernel. */
-    for (size_t i = 256; i < 512; i++) {
-        dst[i] = src[i];
     }
 
     space->pml4_phys = pml4_phys;
@@ -384,8 +417,11 @@ void vmm_destroy_space(struct vmm_space *space) {
     if (space == NULL || space == &g_kernel_space) {
         return;
     }
+
+    uint64_t irq_flags = spin_lock_irqsave(&g_vmm_lock);
     if (space == g_active_space) {
-        vmm_switch_space(&g_kernel_space);
+        g_active_space = &g_kernel_space;
+        write_cr3(g_kernel_space.pml4_phys);
     }
 
     uint64_t *pml4 = phys_to_table(space->pml4_phys);
@@ -399,5 +435,7 @@ void vmm_destroy_space(struct vmm_space *space) {
 
     pmm_free_page(space->pml4_phys);
     space->pml4_phys = 0;
+    spin_unlock_irqrestore(&g_vmm_lock, irq_flags);
+
     kfree(space);
 }

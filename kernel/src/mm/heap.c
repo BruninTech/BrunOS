@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "arch/panic.h"
+#include "arch/spinlock.h"
 #include "lib/string.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
@@ -19,6 +20,7 @@ struct heap_block {
     struct heap_block *next;
 };
 
+static spinlock_t g_heap_lock = SPINLOCK_INIT;
 static struct heap_block *g_head = NULL;
 static uint64_t g_heap_end = KHEAP_BASE;
 static size_t g_initial_bytes = 0;
@@ -157,7 +159,7 @@ static struct heap_block *find_fit(size_t req_size) {
     return NULL;
 }
 
-void *kmalloc(size_t size) {
+static void *kmalloc_locked(size_t size) {
     if (size == 0) {
         return NULL;
     }
@@ -195,50 +197,7 @@ void *kmalloc(size_t size) {
     return (void *)(blk + 1);
 }
 
-void *kcalloc(size_t nmemb, size_t size) {
-    if (nmemb == 0 || size == 0) {
-        return NULL;
-    }
-    if (nmemb > (SIZE_MAX / size)) {
-        return NULL;
-    }
-    size_t total = nmemb * size;
-    void *ptr = kmalloc(total);
-    if (ptr != NULL) {
-        memset(ptr, 0, total);
-    }
-    return ptr;
-}
-
-void *krealloc(void *ptr, size_t new_size) {
-    if (ptr == NULL) {
-        return kmalloc(new_size);
-    }
-    if (new_size == 0) {
-        kfree(ptr);
-        return NULL;
-    }
-
-    struct heap_block *blk = ((struct heap_block *)ptr) - 1;
-    if (blk->magic != HEAP_MAGIC_USED) {
-        kernel_panic("Heap corruption detected in krealloc");
-    }
-
-    size_t aligned_new = align_up_size(new_size, HEAP_ALIGN);
-    if (aligned_new <= blk->size) {
-        return ptr;
-    }
-
-    void *new_ptr = kmalloc(new_size);
-    if (new_ptr == NULL) {
-        return NULL;
-    }
-    memcpy(new_ptr, ptr, blk->size);
-    kfree(ptr);
-    return new_ptr;
-}
-
-void kfree(void *ptr) {
+static void kfree_locked(void *ptr) {
     if (ptr == NULL) {
         return;
     }
@@ -283,11 +242,90 @@ void kfree(void *ptr) {
     heap_shrink_tail();
 }
 
-size_t heap_total_bytes(void) { return g_total_bytes; }
-size_t heap_used_bytes(void)  { return g_used_bytes; }
-size_t heap_alloc_count(void) { return g_alloc_count; }
+void *kmalloc(size_t size) {
+    uint64_t flags = spin_lock_irqsave(&g_heap_lock);
+    void *ptr = kmalloc_locked(size);
+    spin_unlock_irqrestore(&g_heap_lock, flags);
+    return ptr;
+}
+
+void *kcalloc(size_t nmemb, size_t size) {
+    if (nmemb == 0 || size == 0) {
+        return NULL;
+    }
+    if (nmemb > (SIZE_MAX / size)) {
+        return NULL;
+    }
+    size_t total = nmemb * size;
+    void *ptr = kmalloc(total);
+    if (ptr != NULL) {
+        memset(ptr, 0, total);
+    }
+    return ptr;
+}
+
+void *krealloc(void *ptr, size_t new_size) {
+    if (ptr == NULL) {
+        return kmalloc(new_size);
+    }
+    if (new_size == 0) {
+        kfree(ptr);
+        return NULL;
+    }
+
+    uint64_t flags = spin_lock_irqsave(&g_heap_lock);
+    struct heap_block *blk = ((struct heap_block *)ptr) - 1;
+    if (blk->magic != HEAP_MAGIC_USED) {
+        kernel_panic("Heap corruption detected in krealloc");
+    }
+
+    size_t aligned_new = align_up_size(new_size, HEAP_ALIGN);
+    if (aligned_new <= blk->size) {
+        spin_unlock_irqrestore(&g_heap_lock, flags);
+        return ptr;
+    }
+
+    void *new_ptr = kmalloc_locked(new_size);
+    if (new_ptr != NULL) {
+        memcpy(new_ptr, ptr, blk->size);
+        kfree_locked(ptr);
+    }
+    spin_unlock_irqrestore(&g_heap_lock, flags);
+    return new_ptr;
+}
+
+void kfree(void *ptr) {
+    if (ptr == NULL) {
+        return;
+    }
+    uint64_t flags = spin_lock_irqsave(&g_heap_lock);
+    kfree_locked(ptr);
+    spin_unlock_irqrestore(&g_heap_lock, flags);
+}
+
+size_t heap_total_bytes(void) {
+    uint64_t flags = spin_lock_irqsave(&g_heap_lock);
+    size_t v = g_total_bytes;
+    spin_unlock_irqrestore(&g_heap_lock, flags);
+    return v;
+}
+
+size_t heap_used_bytes(void) {
+    uint64_t flags = spin_lock_irqsave(&g_heap_lock);
+    size_t v = g_used_bytes;
+    spin_unlock_irqrestore(&g_heap_lock, flags);
+    return v;
+}
+
+size_t heap_alloc_count(void) {
+    uint64_t flags = spin_lock_irqsave(&g_heap_lock);
+    size_t v = g_alloc_count;
+    spin_unlock_irqrestore(&g_heap_lock, flags);
+    return v;
+}
 
 size_t heap_free_bytes(void) {
+    uint64_t flags = spin_lock_irqsave(&g_heap_lock);
     size_t free_sum = 0;
     struct heap_block *cur = g_head;
     while (cur != NULL) {
@@ -296,5 +334,6 @@ size_t heap_free_bytes(void) {
         }
         cur = cur->next;
     }
+    spin_unlock_irqrestore(&g_heap_lock, flags);
     return free_sum;
 }

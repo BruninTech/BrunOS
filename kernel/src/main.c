@@ -20,6 +20,8 @@
 #include "mm/mm_test.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
+#include "proc/sched.h"
+#include "proc/sched_test.h"
 
 /* Limine base revision and requests (delimited by start/end markers). */
 __attribute__((used, section(".limine_requests_start")))
@@ -232,7 +234,7 @@ static void draw_header(void) {
     fb_draw_string(58, 16, "BrunOS 64  |  PS/2 Input Test", g_ui.c.white, g_ui.c.bar_bg);
 
     char badge[32];
-    ksnprintf(badge, sizeof(badge), "[%s]  Milestone 5", kbd_layout_name(kbd_get_layout()));
+    ksnprintf(badge, sizeof(badge), "[%s]  Milestone 6", kbd_layout_name(kbd_get_layout()));
     size_t blen = strlen(badge);
     uint64_t bx = (w > blen * FONT_WIDTH + 24) ? (w - blen * FONT_WIDTH - 24) : 24;
     fb_draw_string(bx, 16, badge, tile_br, g_ui.c.bar_bg);
@@ -427,11 +429,13 @@ static void draw_status_bar(void) {
 
     char line[128];
     ksnprintf(line, sizeof(line),
-              "Uptime %02lu:%02lu:%02lu.%03lu  |  Free RAM: %lu MiB  |  Dropped K=%lu M=%lu  |  %lux%lux%u        ",
+              "Up %02lu:%02lu:%02lu.%03lu | Free %lu MiB | Thr %lu | Sw %lu | Pre %lu | Reap %lu     ",
               hrs, mins % 60ULL, secs % 60ULL, rem,
               (pmm_free_page_count() * PAGE_SIZE) / (1024ULL * 1024ULL),
-              kbd_dropped_events(), mouse_dropped_events(),
-              fb_width(), fb_height(), (unsigned)fb_bpp());
+              sched_active_thread_count(),
+              sched_context_switches(),
+              sched_preempt_count(),
+              sched_reaped_count());
 
     fb_fill_rect(0, y, w, 32, sbg);
     fb_draw_string(16, y + 8, line, g_ui.c.white, sbg);
@@ -633,6 +637,45 @@ static void handle_mouse_event(const struct mouse_event *ev) {
     cursor_show();
 }
 
+static void init_thread(void *arg) {
+    (void)arg;
+
+    sched_run_tests();
+
+    ui_init_layout();
+    draw_full_dashboard();
+    cursor_move(mouse_x(), mouse_y());
+
+    uint64_t last_status_ms = pit_uptime_ms();
+    for (;;) {
+        bool did_work = false;
+
+        struct key_event kev;
+        while (kbd_pop_event(&kev)) {
+            handle_key_event(&kev);
+            did_work = true;
+        }
+
+        struct mouse_event mev;
+        while (mouse_pop_event(&mev)) {
+            handle_mouse_event(&mev);
+            did_work = true;
+        }
+
+        uint64_t now = pit_uptime_ms();
+        if (now - last_status_ms >= 100) {
+            cursor_hide();
+            draw_status_bar();
+            cursor_show();
+            last_status_ms = now;
+        }
+
+        if (!did_work) {
+            thread_sleep_ms(10);
+        }
+    }
+}
+
 void kmain(void) {
     serial_init();
     serial_puts("[BrunOS 64] Kernel entry reached (x86_64 long mode)\n");
@@ -694,42 +737,12 @@ void kmain(void) {
             kbd_layout_name(kbd_get_layout()),
             ps2_mouse_present() ? "present" : "missing");
 
-    __asm__ volatile("sti");
-    pit_sleep_ms(50);
-    kprintf("[OK] Timer verified: uptime %lu ms, ticks %lu\n",
-            pit_uptime_ms(), pit_ticks());
-    kprintf("[OK] Milestone 5 complete: PS/2 keyboard (ABNT2/US) and mouse ready.\n");
-
-    ui_init_layout();
-    draw_full_dashboard();
-    cursor_move(mouse_x(), mouse_y());
-
-    uint64_t last_status_ms = pit_uptime_ms();
-    for (;;) {
-        bool did_work = false;
-
-        struct key_event kev;
-        while (kbd_pop_event(&kev)) {
-            handle_key_event(&kev);
-            did_work = true;
-        }
-
-        struct mouse_event mev;
-        while (mouse_pop_event(&mev)) {
-            handle_mouse_event(&mev);
-            did_work = true;
-        }
-
-        uint64_t now = pit_uptime_ms();
-        if (now - last_status_ms >= 100) {
-            cursor_hide();
-            draw_status_bar();
-            cursor_show();
-            last_status_ms = now;
-        }
-
-        if (!did_work) {
-            __asm__ volatile("hlt");
-        }
+    sched_init();
+    if (thread_create("init", init_thread, NULL) == UINT64_MAX) {
+        serial_puts("[FATAL] Failed to create init kernel thread.\n");
+        halt_forever();
     }
+    kprintf("[OK] Scheduler initialized (idle + init threads, guarded stacks); entering scheduler.\n");
+
+    sched_start();
 }

@@ -1,33 +1,38 @@
 # BrunOS 64 — Progress
 
 ## Current Status
-- **Milestone 5 complete and verified** (booted and interactively tested on QEMU 11.1.4 SeaBIOS, 512 MB RAM).
+- **ABNT2 full layout & dead keys complete and verified.**
+- **Milestone 6 complete and verified** (booted and tested on QEMU 11.1.4 SeaBIOS, 512 MB RAM).
 
 ## Working
 - **Toolchain & Build System**
   - `Makefile` pinned to `/usr/bin/clang` (23.1.8) and `/usr/bin/ld.lld` (23.1.8), plus `nasm` (3.02).
   - Limine `v12.12.0` binary release extracted in `vendor/limine/`; host `limine` tool compiled with `CC=cc` for `bios-install`.
-  - `scripts/test_qemu.sh` defaults to `[OK] Milestone 5 complete` and automates `sendkey`, `mouse_move`, and `mouse_button` verification via QEMU monitor.
+  - `scripts/test_qemu.sh` defaults to `[OK] Milestone 6 complete` and verifies scheduler startup plus ABNT2/US keyboard (`ç`, dead keys `áàãâü`, `0x73`, `0x7E`, extended keys) and PS/2 mouse events via QEMU monitor.
 - **Milestones 1–4 (Verified)**
-  - Legacy BIOS + Limine 12.12.0 (base rev 6), COM1 serial, dynamic framebuffer (`1024x768x32`, pitch `4096`), 8×16 bitmap font (now including Latin-1 `ç` / `Ç`), console, `kprintf` / `ksnprintf` (with `-` left-align flag support).
+  - Higher-half long mode boot (Limine 12.12.0, base rev 6), COM1 serial, dynamic framebuffer (`1024x768x32`, pitch `4096`), 8×16 bitmap font, console, `kprintf`/`ksnprintf`.
   - 64-bit GDT + TSS (`IST1` `#DF` stack, `gdt_set_rsp0`), 256-entry IDT, NASM ISR stubs, Windows 8.1 BSOD-styled panic screen.
   - Remapped 8259A PIC (disables LAPIC for legacy routing, spurious IRQ7/IRQ15 handling), 1000 Hz PIT millisecond clock.
-  - Next-fit bitmap PMM, own 4-level W^X page tables (`CR0.WP=1`, `NX=on`, empty leaf PT reclamation, per-process space API), coalescing kernel heap (all PMM/heap/VMM stress tests and `.text` write-protection `#PF` test passed).
-- **Milestone 5 (Verified)**
-  - `fb_get_pixel()` added for pixel save/restore under the software cursor; `ç` (`0xE7`) and `Ç` (`0xC7`) glyphs added to `font8x16.c`.
-  - **i8042 PS/2 Controller (`ps2.c`)**: Configures both ports with timeout bounds, keeps Set 1 translation, enables keyboard scanning + mouse packet streaming (`0xF6`/`0xF4`), and registers IRQ1 + IRQ12. Both IRQ handlers strictly read ports `0x64`/`0x60` and push into fixed-size static ring buffers (no heap allocation, drawing, or serial I/O inside IRQs).
-  - **Keyboard (`keyboard.c`)**: 256-entry SPSC ring buffer, press & release (`DOWN`/`UP`) events for standard keys, modifiers (`LSHIFT`, `RSHIFT`, `LCTRL`, `RCTRL`, `LALT`, `ALTGR`, `CAPS`), and `0xE0`-extended keys (arrows, Home/End/PgUp/PgDn/Ins/Del, Right Ctrl, AltGr). Switchable **ABNT2** (default, with `ç`/`Ç`, `;`/`:`, ABNT2 `/` & `?`, `AltGr+Q=/`, `AltGr+W=?`) and **US** layouts (`F2` or clickable button).
-  - **Mouse (`mouse.c`)**: 256-entry SPSC ring buffer, 3-byte packet assembler with sync check & overflow discard, inverted screen Y axis, screen-bounds clamping, and Left/Middle/Right button states.
-  - **Interactive Test Dashboard (`main.c`)**: Flat Windows 8.1-inspired layout with Typed Text card, 14-row Last Key Events table + modifier pills, PS/2 Mouse state card (coords, deltas, buttons, click counts, Toggle Layout & Click Target buttons, click pad), bottom status bar, and save/restore 12×18 arrow cursor.
-  - **Verified QEMU Monitor Test (`make clean && make test`)**:
-    - ABNT2 default typing `o l a spc semicolon slash alt_r-q spc` -> `ola ç;/ `
-    - Extended keys: `RCTRL` (`E0 1D`), `ALTGR` (`E0 38`), `UP` (`E0 48`), `RIGHT` (`E0 4D`) — both `DOWN` and `UP` logged.
-    - `F2` switched layout `ABNT2 -> US`, then typed `;/:?`.
-    - Mouse moved `(512,384) -> (632,344) -> (712,404)` (deltas `(120,-40)` and `(80,60)`) and clicked Left (`0x01`), Right (`0x02`), and Middle (`0x04`) press & release (`L=1 M=1 R=1`, `Dropped K=0 M=0`).
-    - Fixed `%-8s` formatting flag in `kprintf.c` after visual screenshot inspection; re-verified crisp aligned table.
+  - Bitmap PMM, own 4-level W^X page tables (`CR0.WP=1`, `NX=on`, empty leaf PT reclamation, per-process space API), coalescing kernel heap (`PMM`/`Heap`/`VMM` stress tests + `.text` write-protection `#PF` verified).
+- **Milestone 5 + Full ABNT2 (Verified)**
+  - i8042 PS/2 controller + keyboard (IRQ1) + mouse (IRQ12) using fixed-size static ring buffers (no heap/drawing/serial in IRQs).
+  - Full press & release reporting including extended keys (`RCTRL`, `ALTGR`, arrows, etc.) and modifiers.
+  - Switchable **ABNT2** (default) and **US** layouts (`F2` or button).
+  - Full ABNT2 support: `ç`/`Ç`, extra `/ ? °` key (`0x73`), numpad `.` (`0x7E`) and `,` (`0x53`), plus dead keys `´` `` ` `` `~` `^` `¨` composing `á à ã â ü` and all Latin-1 accented vowels (`ÀÁÂÃÄ Ç ÈÉÊË ÌÍÎÏ Ñ ÒÓÔÕÖ ÙÚÛÜ` + lowercase + `¨ ° ´`) with matching glyphs in `font8x16.c` and UTF-8 serial logging.
+  - Verified live typing output: `ola ç;/ áàãâü /?. ;/:?` + mouse move/clicks (`L=1 M=1 R=1`).
+- **Milestone 6 (Verified)**
+  - **Preemption Safety**: Added IRQ-saving spinlock (`kernel/include/arch/spinlock.h`) protecting PMM, VMM, heap, serial, console, and `kprintf` (strict `Heap -> VMM -> PMM` lock order, no recursion, force-unlock on panic).
+  - **Preemptive Timer Hook**: `pic_irq_dispatch()` sends EOI on IRQ 0 *before* invoking `sched_tick()`.
+  - **Guarded Kernel Stacks & Limine Stack Abandoned**: Pre-allocated `KSTACK_REGION_BASE` (`0xffffd00000000000`, PML4 index 416) PDPT shared across address spaces. Each thread gets a 5-page slot (1 unmapped guard page + 16 KiB RW+NX stack). `sched_start()` switches permanently onto the `init` thread's guarded stack (`RSP=0xffffd00000009e70`).
+  - **Scheduler (`kernel/src/proc/sched.c` + `context.asm`)**: Round-robin preemptive scheduler (10 ms slice), `idle` thread (reaps dead threads & `hlt`s), `thread_create`, `thread_yield`, `thread_sleep_ms`, `thread_exit`, `thread_join`, `sched_reap_zombies`, and `gdt_set_rsp0()` update on every context switch.
+  - **Multi-Thread Stress Test (`sched_test.c`)**:
+    - 6 concurrent threads (`cpu0`, `cpu1` pure CPU-bound; `mem0`, `mem1` 300 rounds each of random `kmalloc` + `pmm_alloc_page` with byte verification; `slp0`, `slp1` timed sleepers).
+    - Results: `6 threads joined & reaped (6 reaped, 59 switches, 9 preempts)`.
+    - Memory restored identically: `heap used=192->192 B, free=261856->261856 B, PMM free=130273->130273 pages`.
+    - Active thread & stack slot counts returned to `2` (`idle` + `init`).
 
 ## Broken / Notes
 - `DOOM.WAD` is present in the project root and excluded from git via `.gitignore`.
 
 ## Next
-- **Milestone 6**: Preemptive scheduler and kernel threads.
+- **Milestone 7**: Ring 3 userspace, syscalls, ELF loader, a small libc for user programs, and FPU/SSE state saving on context switch.

@@ -5,6 +5,7 @@
 #include "arch/io.h"
 #include "drivers/serial.h"
 #include "lib/kprintf.h"
+#include "proc/sched.h"
 
 #define PIC1_CMD  0x20
 #define PIC1_DATA 0x21
@@ -97,7 +98,13 @@ static void pic_irq_dispatch(struct interrupt_frame *frame) {
         g_irq_handlers[irq](frame);
     }
 
+    /* Send EOI BEFORE calling sched_tick() so preempting inside IRQ0
+     * never leaves PIC0 waiting for end-of-interrupt. */
     pic_send_eoi(irq);
+
+    if (irq == 0) {
+        sched_tick();
+    }
 }
 
 void pic_init(void) {

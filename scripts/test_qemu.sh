@@ -5,7 +5,7 @@ ISO="build/brunos64.iso"
 SERIAL_LOG="serial.log"
 MON_SOCK="/tmp/brunos-mon.sock"
 SCREEN_PPM="build/screen.ppm"
-EXPECTED="${1:-[OK] Milestone 5 complete}"
+EXPECTED="${1:-[OK] Milestone 6 complete}"
 SCREEN_PNG="${2:-build/screen.png}"
 INTERACTIVE="${3:-auto}"
 TIMEOUT_SEC=15
@@ -69,7 +69,7 @@ done
 
 sleep 0.3
 
-if (( FOUND == 1 )) && [[ "$INTERACTIVE" == "auto" && "$EXPECTED" == *"Milestone 5 complete"* ]]; then
+if (( FOUND == 1 )) && [[ "$INTERACTIVE" == "auto" && ( "$EXPECTED" == *"Milestone 5 complete"* || "$EXPECTED" == *"Milestone 6 complete"* ) ]]; then
     # Test ABNT2 default typing: "ola ç;/ " + dead keys "áàãâü" + extra keys (0x73, 0x7e) + extended keys
     for k in o l a spc semicolon slash alt_r-q spc \
              bracket_left a shift-bracket_left a apostrophe a shift-apostrophe a shift-6 u spc \
@@ -145,7 +145,7 @@ if (( FOUND != 1 )); then
     exit 1
 fi
 
-if [[ "$INTERACTIVE" == "auto" && "$EXPECTED" == *"Milestone 5 complete"* ]]; then
+if [[ "$INTERACTIVE" == "auto" && ( "$EXPECTED" == *"Milestone 5 complete"* || "$EXPECTED" == *"Milestone 6 complete"* ) ]]; then
     for pat in \
         "[KEY] DOWN key=SEMI scan=0x27 ext=0" \
         "ch=ç" \
