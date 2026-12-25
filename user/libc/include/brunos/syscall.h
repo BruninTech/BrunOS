@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "brunos/fs.h"
 
 #define SYS_EXIT      0
 #define SYS_WRITE     1
@@ -11,12 +12,36 @@
 #define SYS_UPTIME_MS 4
 #define SYS_GETPID    5
 #define SYS_SBRK      6
+#define SYS_OPEN      7
+#define SYS_READ      8
+#define SYS_SEEK      9
+#define SYS_CLOSE     10
+#define SYS_STAT      11
+#define SYS_READDIR   12
+#define SYS_MKDIR     13
+#define SYS_UNLINK    14
+#define SYS_RENAME    15
+#define SYS_SPAWN     16
+#define SYS_WAIT      17
 
-#define BRUNOS_EBADF  9
-#define BRUNOS_ENOMEM 12
-#define BRUNOS_EFAULT 14
-#define BRUNOS_EINVAL 22
-#define BRUNOS_ENOSYS 38
+#define BRUNOS_ENOENT       2
+#define BRUNOS_ENOEXEC      8
+#define BRUNOS_EBADF        9
+#define BRUNOS_ECHILD       10
+#define BRUNOS_ENOMEM       12
+#define BRUNOS_EACCES       13
+#define BRUNOS_EFAULT       14
+#define BRUNOS_EBUSY        16
+#define BRUNOS_EEXIST       17
+#define BRUNOS_EXDEV        18
+#define BRUNOS_ENOTDIR      20
+#define BRUNOS_EISDIR       21
+#define BRUNOS_EINVAL       22
+#define BRUNOS_EMFILE       24
+#define BRUNOS_EROFS        30
+#define BRUNOS_ENAMETOOLONG 36
+#define BRUNOS_ENOSYS       38
+#define BRUNOS_ENOTEMPTY    39
 
 static inline int64_t syscall0(uint64_t nr) {
     int64_t ret;
@@ -32,6 +57,15 @@ static inline int64_t syscall1(uint64_t nr, uint64_t a1) {
     __asm__ volatile("syscall"
                      : "=a"(ret)
                      : "a"(nr), "D"(a1)
+                     : "rcx", "r11", "memory");
+    return ret;
+}
+
+static inline int64_t syscall2(uint64_t nr, uint64_t a1, uint64_t a2) {
+    int64_t ret;
+    __asm__ volatile("syscall"
+                     : "=a"(ret)
+                     : "a"(nr), "D"(a1), "S"(a2)
                      : "rcx", "r11", "memory");
     return ret;
 }
@@ -67,6 +101,50 @@ static inline uint64_t sys_getpid(void) {
 
 static inline int64_t sys_sbrk(intptr_t inc) {
     return syscall1(SYS_SBRK, (uint64_t)inc);
+}
+
+static inline int64_t sys_open(const char *path, uint32_t flags) {
+    return syscall2(SYS_OPEN, (uint64_t)(uintptr_t)path, (uint64_t)flags);
+}
+
+static inline int64_t sys_read(int fd, void *buf, size_t len) {
+    return syscall3(SYS_READ, (uint64_t)fd, (uint64_t)(uintptr_t)buf, (uint64_t)len);
+}
+
+static inline int64_t sys_seek(int fd, int64_t offset, int whence) {
+    return syscall3(SYS_SEEK, (uint64_t)fd, (uint64_t)offset, (uint64_t)whence);
+}
+
+static inline int64_t sys_close(int fd) {
+    return syscall1(SYS_CLOSE, (uint64_t)fd);
+}
+
+static inline int64_t sys_stat(const char *path, struct vfs_stat *st) {
+    return syscall2(SYS_STAT, (uint64_t)(uintptr_t)path, (uint64_t)(uintptr_t)st);
+}
+
+static inline int64_t sys_readdir(int fd, struct vfs_dirent *ent) {
+    return syscall2(SYS_READDIR, (uint64_t)fd, (uint64_t)(uintptr_t)ent);
+}
+
+static inline int64_t sys_mkdir(const char *path) {
+    return syscall1(SYS_MKDIR, (uint64_t)(uintptr_t)path);
+}
+
+static inline int64_t sys_unlink(const char *path) {
+    return syscall1(SYS_UNLINK, (uint64_t)(uintptr_t)path);
+}
+
+static inline int64_t sys_rename(const char *old_path, const char *new_path) {
+    return syscall2(SYS_RENAME, (uint64_t)(uintptr_t)old_path, (uint64_t)(uintptr_t)new_path);
+}
+
+static inline int64_t sys_spawn(const char *path, const char *const *argv) {
+    return syscall2(SYS_SPAWN, (uint64_t)(uintptr_t)path, (uint64_t)(uintptr_t)argv);
+}
+
+static inline int64_t sys_wait(uint64_t pid, int *status_out) {
+    return syscall2(SYS_WAIT, pid, (uint64_t)(uintptr_t)status_out);
 }
 
 #endif

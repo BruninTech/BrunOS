@@ -1,18 +1,21 @@
 #include "proc/elf.h"
 
 #include <stdbool.h>
+#include "fs/vfs.h"
 #include "lib/kprintf.h"
 #include "lib/string.h"
+#include "mm/heap.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
 #include "proc/sched.h"
+#include "uapi/syscall.h"
 
-#define ELF_MAGIC   0x464C457Fu /* "\x7FELF" little-endian */
-#define ELFCLASS64  2u
-#define ELFDATA2LSB 1u
-#define ET_EXEC     2u
-#define EM_X86_64   62u
-#define PT_LOAD     1u
+#define ELF_MAGIC       0x464C457Fu /* "\x7FELF" little-endian */
+#define ELFCLASS64      2u
+#define ELFDATA2LSB     1u
+#define ET_EXEC         2u
+#define EM_X86_64       62u
+#define PT_LOAD         1u
 
 #define PF_X 0x1u
 #define PF_W 0x2u
@@ -20,6 +23,8 @@
 
 #define USER_STACK_PAGES 16u /* 64 KiB user stack */
 #define USER_STACK_TOP   0x00007FFFFFF00000ULL
+#define MAX_ELF_BYTES    (16u * 1024u * 1024u)
+#define MAX_ELF_ARGC     32
 
 struct elf64_ehdr {
     uint8_t  e_ident[16];
@@ -57,7 +62,73 @@ static inline uint64_t align_up_page(uint64_t v) {
     return (v + PAGE_SIZE - 1ULL) & ~(PAGE_SIZE - 1ULL);
 }
 
-uint64_t process_spawn_elf(const char *name, const void *elf_data, size_t elf_size) {
+static bool write_to_user_space(struct vmm_space *space, uint64_t va,
+                                const void *src, size_t len) {
+    uint64_t hhdm = pmm_hhdm_offset();
+    const uint8_t *in = (const uint8_t *)src;
+    size_t done = 0;
+
+    while (done < len) {
+        uint64_t cur_va = va + done;
+        uint64_t phys = vmm_virt_to_phys(space, cur_va);
+        if (phys == 0) {
+            return false;
+        }
+        size_t page_rem = (size_t)(PAGE_SIZE - (cur_va & (PAGE_SIZE - 1ULL)));
+        size_t chunk = (len - done < page_rem) ? (len - done) : page_rem;
+        memcpy((uint8_t *)(hhdm + phys), in + done, chunk);
+        done += chunk;
+    }
+    return true;
+}
+
+static bool setup_user_argv(struct vmm_space *space, uint64_t stack_base,
+                            int argc, const char *const *argv,
+                            uint64_t *out_rsp, uint64_t *out_argc,
+                            uint64_t *out_argv) {
+    if (argc < 0 || argc > MAX_ELF_ARGC) {
+        return false;
+    }
+
+    uint64_t arg_ptrs[MAX_ELF_ARGC + 1];
+    uint64_t sp = USER_STACK_TOP;
+
+    for (int i = argc - 1; i >= 0; i--) {
+        const char *s = (argv && argv[i]) ? argv[i] : "";
+        size_t slen = strlen(s) + 1;
+        if (slen > sp - stack_base) {
+            return false;
+        }
+        sp -= slen;
+        if (!write_to_user_space(space, sp, s, slen)) {
+            return false;
+        }
+        arg_ptrs[i] = sp;
+    }
+    arg_ptrs[argc] = 0;
+
+    /* Align down for pointer array and ensure final user RSP is 16-byte aligned. */
+    sp &= ~0x7ULL;
+    size_t ptr_bytes = (size_t)(argc + 1) * sizeof(uint64_t);
+    if (ptr_bytes > sp - stack_base) {
+        return false;
+    }
+    uint64_t argv_va = (sp - ptr_bytes) & ~0xFULL;
+    if (argv_va < stack_base) {
+        return false;
+    }
+    if (!write_to_user_space(space, argv_va, arg_ptrs, ptr_bytes)) {
+        return false;
+    }
+
+    *out_rsp = argv_va;
+    *out_argc = (uint64_t)argc;
+    *out_argv = argv_va;
+    return true;
+}
+
+uint64_t process_spawn_elf_argv(const char *name, const void *elf_data, size_t elf_size,
+                                int argc, const char *const *argv) {
     if (elf_data == NULL || elf_size < sizeof(struct elf64_ehdr)) {
         kprintf("[ELF] '%s': invalid buffer or truncated header\n", name);
         return UINT64_MAX;
@@ -143,11 +214,9 @@ uint64_t process_spawn_elf(const char *name, const void *elf_data, size_t elf_si
                     return UINT64_MAX;
                 }
             } else if (ph->p_flags & PF_W) {
-                /* Adjacent segment shares this page: upgrade to writable if requested. */
                 vmm_map_page(space, va, phys, flags);
             }
 
-            /* Copy overlapping file bytes into this physical page via HHDM. */
             uint64_t file_start = ph->p_vaddr;
             uint64_t file_end   = ph->p_vaddr + ph->p_filesz;
             uint64_t copy_s = (va > file_start) ? va : file_start;
@@ -178,16 +247,101 @@ uint64_t process_spawn_elf(const char *name, const void *elf_data, size_t elf_si
         }
     }
 
+    const char *default_argv[1] = { name ? name : "proc" };
+    int eff_argc = (argc > 0 && argv != NULL) ? argc : 1;
+    const char *const *eff_argv = (argc > 0 && argv != NULL) ? argv : default_argv;
+
+    uint64_t user_rsp = USER_STACK_TOP;
+    uint64_t user_argc = 0;
+    uint64_t user_argv = 0;
+    if (!setup_user_argv(space, stack_base, eff_argc, eff_argv,
+                         &user_rsp, &user_argc, &user_argv)) {
+        vmm_destroy_space(space);
+        return UINT64_MAX;
+    }
+
     uint64_t brk_base = align_up_page(max_end);
     if (brk_base < 0x0000000010000000ULL) {
         brk_base = 0x0000000010000000ULL;
     }
 
-    uint64_t tid = thread_create_user(name, space, eh->e_entry, USER_STACK_TOP, brk_base);
+    uint64_t tid = thread_create_user(name, space, eh->e_entry, user_rsp, brk_base,
+                                      user_argc, user_argv);
     if (tid == UINT64_MAX) {
         vmm_destroy_space(space);
         return UINT64_MAX;
     }
 
     return tid;
+}
+
+uint64_t process_spawn_elf(const char *name, const void *elf_data, size_t elf_size) {
+    return process_spawn_elf_argv(name, elf_data, elf_size, 0, NULL);
+}
+
+static const char *path_basename(const char *path) {
+    const char *base = path;
+    for (const char *p = path; *p != '\0'; p++) {
+        if (*p == '/' && p[1] != '\0') {
+            base = p + 1;
+        }
+    }
+    return base;
+}
+
+int64_t process_spawn_path(const char *path, int argc, const char *const *argv) {
+    if (path == NULL) {
+        return -BRUNOS_EINVAL;
+    }
+
+    struct vfs_file *f = NULL;
+    int64_t err = vfs_kernel_open(path, VFS_O_RDONLY, &f);
+    if (err < 0) {
+        return err;
+    }
+    if (f->type == VFS_TYPE_DIR) {
+        vfs_kernel_close(f);
+        return -BRUNOS_EISDIR;
+    }
+
+    uint64_t size = 0;
+    err = vfs_kernel_size(f, &size);
+    if (err < 0) {
+        vfs_kernel_close(f);
+        return err;
+    }
+    if (size < sizeof(struct elf64_ehdr) || size > MAX_ELF_BYTES) {
+        vfs_kernel_close(f);
+        return -BRUNOS_ENOEXEC;
+    }
+
+    uint8_t *buf = (uint8_t *)kmalloc((size_t)size);
+    if (buf == NULL) {
+        vfs_kernel_close(f);
+        return -BRUNOS_ENOMEM;
+    }
+
+    size_t total = 0;
+    while (total < (size_t)size) {
+        int64_t n = vfs_kernel_read(f, buf + total, (size_t)size - total);
+        if (n <= 0) {
+            kfree(buf);
+            vfs_kernel_close(f);
+            return -BRUNOS_ENOEXEC;
+        }
+        total += (size_t)n;
+    }
+    vfs_kernel_close(f);
+
+    const char *default_argv[1] = { path };
+    int eff_argc = (argc > 0 && argv != NULL) ? argc : 1;
+    const char *const *eff_argv = (argc > 0 && argv != NULL) ? argv : default_argv;
+
+    uint64_t tid = process_spawn_elf_argv(path_basename(path), buf, total, eff_argc, eff_argv);
+    kfree(buf);
+
+    if (tid == UINT64_MAX) {
+        return -BRUNOS_ENOEXEC;
+    }
+    return (int64_t)tid;
 }

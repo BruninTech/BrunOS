@@ -1,0 +1,2 @@
+BrunOS 64 - Hobby x86_64 OS built from scratch.
+Milestone 8: Unified VFS (read-only initrd + writable RAMFS).

@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "fs/vfs.h"
 #include "mm/vmm.h"
 
 typedef void (*thread_fn_t)(void *arg);
@@ -21,7 +22,9 @@ uint64_t thread_create_user(const char *name,
                             struct vmm_space *space,
                             uint64_t entry,
                             uint64_t user_rsp,
-                            uint64_t brk_base);
+                            uint64_t brk_base,
+                            uint64_t user_argc,
+                            uint64_t user_argv);
 void sched_start(void) __attribute__((noreturn));
 
 void thread_yield(void);
@@ -32,6 +35,7 @@ bool thread_join(uint64_t tid);
 bool thread_join_status(uint64_t tid, int *out_status);
 
 struct vmm_space *thread_current_space(void);
+struct vfs_file **thread_current_fds(void);
 uint64_t thread_sbrk(intptr_t increment);
 
 void sched_reap_zombies(void);

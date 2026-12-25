@@ -35,8 +35,11 @@ struct thread {
     struct vmm_space *space;
     uint64_t user_entry;
     uint64_t user_rsp;
+    uint64_t user_argc;
+    uint64_t user_argv;
     uint64_t brk_base;
     uint64_t brk_cur;
+    struct vfs_file *fds[VFS_MAX_FDS];
     int exit_status;
     struct thread *all_next;
     struct thread *ready_next;
@@ -52,7 +55,8 @@ extern void context_switch(uint64_t *old_rsp, uint64_t new_rsp);
 extern void context_enter(uint64_t new_rsp) __attribute__((noreturn));
 extern void thread_trampoline(void);
 extern void user_thread_trampoline(void);
-extern void enter_userspace(uint64_t entry_rip, uint64_t user_rsp) __attribute__((noreturn));
+extern void enter_userspace(uint64_t entry_rip, uint64_t user_rsp,
+                            uint64_t argc, uint64_t argv) __attribute__((noreturn));
 
 static spinlock_t g_sched_lock = SPINLOCK_INIT;
 static volatile bool g_started = false;
@@ -208,6 +212,8 @@ void user_thread_entry_wrapper(void) {
     struct thread *t = g_current;
     uint64_t entry = t->user_entry;
     uint64_t user_rsp = t->user_rsp;
+    uint64_t user_argc = t->user_argc;
+    uint64_t user_argv = t->user_argv;
     struct vmm_space *space = t->space;
 
     vmm_switch_space(space);
@@ -216,7 +222,7 @@ void user_thread_entry_wrapper(void) {
 
     /* Release g_sched_lock while keeping IF=0 until iretq restores 0x202. */
     spin_unlock_irqrestore(&g_sched_lock, 0x002ULL);
-    enter_userspace(entry, user_rsp);
+    enter_userspace(entry, user_rsp, user_argc, user_argv);
 }
 
 static void wake_sleepers_locked(uint64_t now_ms) {
@@ -368,7 +374,9 @@ uint64_t thread_create_user(const char *name,
                             struct vmm_space *space,
                             uint64_t entry,
                             uint64_t user_rsp,
-                            uint64_t brk_base) {
+                            uint64_t brk_base,
+                            uint64_t user_argc,
+                            uint64_t user_argv) {
     if (space == NULL) {
         return UINT64_MAX;
     }
@@ -382,6 +390,8 @@ uint64_t thread_create_user(const char *name,
     t->space = space;
     t->user_entry = entry;
     t->user_rsp = user_rsp;
+    t->user_argc = user_argc;
+    t->user_argv = user_argv;
     t->brk_base = brk_base;
     t->brk_cur = brk_base;
 
@@ -497,6 +507,11 @@ void thread_sleep_ms(uint64_t ms) {
 }
 
 void thread_exit_with_status(int status) {
+    /* Close all open FDs before locking g_sched_lock (obeys VFS -> Heap -> VMM -> PMM). */
+    if (g_current != NULL) {
+        vfs_close_all(g_current->fds);
+    }
+
     (void)spin_lock_irqsave(&g_sched_lock);
     g_current->exit_status = status;
     record_exit_locked(g_current->tid, status);
@@ -513,14 +528,20 @@ void thread_exit(void) {
 }
 
 bool thread_join_status(uint64_t tid, int *out_status) {
+    if (tid == 0 || (g_current != NULL && tid == g_current->tid)) {
+        return false;
+    }
+
     for (;;) {
         uint64_t flags = spin_lock_irqsave(&g_sched_lock);
+        bool found = false;
         bool done = true;
         int status = 0;
 
         struct thread *t = g_all_list;
         while (t != NULL) {
             if (t->tid == tid) {
+                found = true;
                 if (t->state != THREAD_DEAD) {
                     done = false;
                 } else {
@@ -531,9 +552,10 @@ bool thread_join_status(uint64_t tid, int *out_status) {
             t = t->all_next;
         }
 
-        if (done && t == NULL) {
+        if (done && !found) {
             for (uint32_t i = 0; i < EXIT_HIST_SIZE; i++) {
                 if (g_exit_hist[i].valid && g_exit_hist[i].tid == tid) {
+                    found = true;
                     status = g_exit_hist[i].status;
                     break;
                 }
@@ -541,7 +563,11 @@ bool thread_join_status(uint64_t tid, int *out_status) {
         }
         spin_unlock_irqrestore(&g_sched_lock, flags);
 
+        if (!found) {
+            return false;
+        }
         if (done) {
+            sched_reap_zombies();
             if (out_status != NULL) {
                 *out_status = status;
             }
@@ -557,6 +583,10 @@ bool thread_join(uint64_t tid) {
 
 struct vmm_space *thread_current_space(void) {
     return (g_current != NULL) ? g_current->space : NULL;
+}
+
+struct vfs_file **thread_current_fds(void) {
+    return (g_current != NULL) ? g_current->fds : NULL;
 }
 
 uint64_t thread_sbrk(intptr_t increment) {

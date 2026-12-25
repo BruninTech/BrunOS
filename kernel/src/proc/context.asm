@@ -61,8 +61,8 @@ user_thread_trampoline:
     hlt
     jmp .halt
 
-; void enter_userspace(uint64_t entry_rip, uint64_t user_rsp)
-; Transitions to Ring 3 via iretq with zeroed GPRs.
+; void enter_userspace(uint64_t entry_rip, uint64_t user_rsp, uint64_t argc, uint64_t argv)
+; Transitions to Ring 3 via iretq with rdi=argc, rsi=argv and zeroed other GPRs.
 global enter_userspace
 enter_userspace:
     cli
@@ -78,12 +78,13 @@ enter_userspace:
     push qword 0x23     ; CS (GDT_USER_CODE | RPL 3)
     push rdi            ; RIP
 
+    mov rdi, rdx        ; argc
+    mov rsi, rcx        ; argv
+
     xor rax, rax
     xor rbx, rbx
     xor rcx, rcx
     xor rdx, rdx
-    xor rsi, rsi
-    xor rdi, rdi
     xor rbp, rbp
     xor r8, r8
     xor r9, r9

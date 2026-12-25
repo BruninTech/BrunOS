@@ -8,11 +8,35 @@
 #define SYS_UPTIME_MS 4
 #define SYS_GETPID    5
 #define SYS_SBRK      6
+#define SYS_OPEN      7
+#define SYS_READ      8
+#define SYS_SEEK      9
+#define SYS_CLOSE     10
+#define SYS_STAT      11
+#define SYS_READDIR   12
+#define SYS_MKDIR     13
+#define SYS_UNLINK    14
+#define SYS_RENAME    15
+#define SYS_SPAWN     16
+#define SYS_WAIT      17
 
-#define BRUNOS_EBADF  9
-#define BRUNOS_ENOMEM 12
-#define BRUNOS_EFAULT 14
-#define BRUNOS_EINVAL 22
-#define BRUNOS_ENOSYS 38
+#define BRUNOS_ENOENT       2
+#define BRUNOS_ENOEXEC      8
+#define BRUNOS_EBADF        9
+#define BRUNOS_ECHILD       10
+#define BRUNOS_ENOMEM       12
+#define BRUNOS_EACCES       13
+#define BRUNOS_EFAULT       14
+#define BRUNOS_EBUSY        16
+#define BRUNOS_EEXIST       17
+#define BRUNOS_EXDEV        18
+#define BRUNOS_ENOTDIR      20
+#define BRUNOS_EISDIR       21
+#define BRUNOS_EINVAL       22
+#define BRUNOS_EMFILE       24
+#define BRUNOS_EROFS        30
+#define BRUNOS_ENAMETOOLONG 36
+#define BRUNOS_ENOSYS       38
+#define BRUNOS_ENOTEMPTY    39
 
 #endif

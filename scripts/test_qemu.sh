@@ -5,7 +5,7 @@ ISO="build/brunos64.iso"
 SERIAL_LOG="serial.log"
 MON_SOCK="/tmp/brunos-mon.sock"
 SCREEN_PPM="build/screen.ppm"
-EXPECTED="${1:-[OK] Milestone 7 complete}"
+EXPECTED="${1:-[OK] Milestone 8 complete}"
 SCREEN_PNG="${2:-build/screen.png}"
 INTERACTIVE="${3:-auto}"
 TIMEOUT_SEC=15
@@ -69,7 +69,7 @@ done
 
 sleep 0.3
 
-if (( FOUND == 1 )) && [[ "$INTERACTIVE" == "auto" && ( "$EXPECTED" == *"Milestone 5 complete"* || "$EXPECTED" == *"Milestone 6 complete"* || "$EXPECTED" == *"Milestone 7 complete"* ) ]]; then
+if (( FOUND == 1 )) && [[ "$INTERACTIVE" == "auto" && ( "$EXPECTED" == *"Milestone 5 complete"* || "$EXPECTED" == *"Milestone 6 complete"* || "$EXPECTED" == *"Milestone 7 complete"* || "$EXPECTED" == *"Milestone 8 complete"* ) ]]; then
     # Test ABNT2 default typing: "ola ç;/ " + dead keys "áàãâü" + extra keys (0x73, 0x7e) + extended keys
     for k in o l a spc semicolon slash alt_r-q spc \
              bracket_left a shift-bracket_left a apostrophe a shift-apostrophe a shift-6 u spc \
@@ -145,7 +145,7 @@ if (( FOUND != 1 )); then
     exit 1
 fi
 
-if [[ "$INTERACTIVE" == "auto" && ( "$EXPECTED" == *"Milestone 5 complete"* || "$EXPECTED" == *"Milestone 6 complete"* || "$EXPECTED" == *"Milestone 7 complete"* ) ]]; then
+if [[ "$INTERACTIVE" == "auto" && ( "$EXPECTED" == *"Milestone 5 complete"* || "$EXPECTED" == *"Milestone 6 complete"* || "$EXPECTED" == *"Milestone 7 complete"* || "$EXPECTED" == *"Milestone 8 complete"* ) ]]; then
     for pat in \
         "[KEY] DOWN key=SEMI scan=0x27 ext=0" \
         "ch=ç" \
@@ -174,16 +174,15 @@ if [[ "$INTERACTIVE" == "auto" && ( "$EXPECTED" == *"Milestone 5 complete"* || "
             exit 1
         fi
     done
-    # QEMU button bitmask: bit 1 = right (0x02 in PS/2 standard packet), check both carefully.
 fi
 
-if [[ "$EXPECTED" == *"Milestone 7 complete"* ]]; then
+if [[ "$EXPECTED" == *"Milestone 7 complete"* || "$EXPECTED" == *"Milestone 8 complete"* ]]; then
     for pat in \
         "[USER] hello" \
         "[USER] float_a" \
         "[USER] float_b" \
-        "[USER CRASH] Process 'crash_div0'" \
-        "[USER CRASH] Process 'crash_kmem'" \
+        "[USER CRASH] Process 'crash_div0.elf'" \
+        "[USER CRASH] Process 'crash_kmem.elf'" \
         "[USER] bad_syscall" \
         "[OK] Ring 3 tests passed: hello=0, float_a=0, float_b=0, div0=-128, kmem=-142, badsys=0"; do
         if ! grep -qF "$pat" "$SERIAL_LOG"; then
@@ -191,6 +190,80 @@ if [[ "$EXPECTED" == *"Milestone 7 complete"* ]]; then
             exit 1
         fi
     done
+fi
+
+if [[ "$EXPECTED" == *"Milestone 8 complete"* ]]; then
+    for pat in \
+        "[OK] VFS ready:" \
+        "[USER] argv_echo" \
+        "[USER] fd_leak_crash" \
+        "[USER CRASH] Process 'fd_leak_crash.elf'" \
+        "[USER] fs_test" \
+        "[OK] VFS tests passed: fs_test=0, open_files=0"; do
+        if ! grep -qF "$pat" "$SERIAL_LOG"; then
+            echo "ERROR: Missing expected VFS marker in ${SERIAL_LOG}: ${pat}" >&2
+            exit 1
+        fi
+    done
+
+    python3 - "$SERIAL_LOG" "DOOM.WAD" <<'PYEOF'
+import os, re, sys
+
+log_path, wad_path = sys.argv[1], sys.argv[2]
+with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+    log = f.read()
+
+m = re.search(r"\[WAD_CHECK\] size=(\d+) samples=(\d+) fnv64=(0x[0-9a-fA-F]+)", log)
+if not m:
+    sys.exit("ERROR: Missing [WAD_CHECK] line in serial log")
+
+os_size = int(m.group(1))
+os_samples = int(m.group(2))
+os_fnv = int(m.group(3), 16)
+
+with open(wad_path, "rb") as wf:
+    wad_size = os.fstat(wf.fileno()).st_size
+    if os_size != wad_size:
+        sys.exit(f"ERROR: DOOM.WAD size mismatch: OS={os_size} host={wad_size}")
+    if os_samples != 64:
+        sys.exit(f"ERROR: Expected 64 WAD samples, got {os_samples}")
+
+    # Recompute exact xorshift64 offsets and FNV-1a 64-bit hash against host DOOM.WAD
+    rng = 0x9E3779B97F4A7C15
+    mask64 = (1 << 64) - 1
+    fnv = 14695981039346656037
+    expected_samples = []
+    for i in range(64):
+        rng ^= (rng << 13) & mask64
+        rng ^= (rng >> 7)
+        rng ^= (rng << 17) & mask64
+        if i == 0:
+            off, length = 0, 16
+        elif i == 1:
+            off, length = wad_size - 16, 16
+        else:
+            length = 16 + (rng % 49)
+            off = rng % (wad_size - length + 1)
+        wf.seek(off)
+        data = wf.read(length)
+        for b in data:
+            fnv ^= b
+            fnv = (fnv * 1099511628211) & mask64
+        if i < 16:
+            expected_samples.append((off, length, data.hex()))
+
+    if os_fnv != fnv:
+        sys.exit(f"ERROR: DOOM.WAD FNV64 mismatch: OS={os_fnv:#018x} host={fnv:#018x}")
+
+    seen_samples = re.findall(r"\[WAD_SAMPLE\] off=(\d+) len=(\d+) hex=([0-9a-fA-F]+)", log)
+    if len(seen_samples) != 16:
+        sys.exit(f"ERROR: Expected 16 [WAD_SAMPLE] lines, got {len(seen_samples)}")
+    for idx, ((s_off, s_len, s_hex), (e_off, e_len, e_hex)) in enumerate(zip(seen_samples, expected_samples)):
+        if int(s_off) != e_off or int(s_len) != e_len or s_hex.lower() != e_hex:
+            sys.exit(f"ERROR: WAD sample {idx} mismatch: OS=({s_off},{s_len},{s_hex}) host=({e_off},{e_len},{e_hex})")
+
+print(f"PASS: DOOM.WAD verified byte-for-byte ({wad_size} bytes, 64/64 random offsets, fnv64={fnv:#018x})")
+PYEOF
 fi
 
 echo "PASS: Test succeeded (${EXPECTED})."

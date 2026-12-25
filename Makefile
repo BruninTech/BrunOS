@@ -3,6 +3,9 @@ LD := /usr/bin/ld.lld
 AS := nasm
 
 KERNEL_ELF := build/brunos64.elf
+INITRD_TAR := build/initrd.tar
+INITRD_ROOT := build/initrd_root
+DOOM_WAD := DOOM.WAD
 ISO := build/brunos64.iso
 ISO_ROOT := build/iso_root
 LIMINE_DIR := vendor/limine
@@ -33,8 +36,10 @@ USER_LIBC_SRCS := $(shell find user/libc/src -type f -name '*.c' | sort)
 USER_LIBC_OBJS := $(patsubst user/libc/src/%.c,build/obj/user/libc/%.o,$(USER_LIBC_SRCS))
 USER_CRT0_OBJ := build/obj/user/libc/crt0.asm.o
 
-USER_TEST_NAMES := hello float_a float_b crash_div0 crash_kmem bad_syscall
+USER_TEST_NAMES := hello float_a float_b crash_div0 crash_kmem bad_syscall argv_echo fd_leak_crash fs_test
 USER_TEST_ELFS := $(patsubst %,build/user/tests/%.elf,$(USER_TEST_NAMES))
+
+INITRD_STATIC_FILES := $(shell find initrd -type f | sort)
 
 .PHONY: all run debug test clean
 
@@ -71,11 +76,23 @@ build/user/tests/%.elf: build/obj/user/tests/%.o $(USER_CRT0_OBJ) $(USER_LIBC_OB
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) $(USER_CRT0_OBJ) $< $(USER_LIBC_OBJS) -o $@
 
-$(ISO): $(KERNEL_ELF) $(USER_TEST_ELFS) boot/limine.conf $(LIMINE_TOOL)
+$(INITRD_TAR): $(USER_TEST_ELFS) $(INITRD_STATIC_FILES)
+	rm -rf $(INITRD_ROOT)
+	mkdir -p $(INITRD_ROOT)/tests
+	cp -r initrd/. $(INITRD_ROOT)/
+	cp $(USER_TEST_ELFS) $(INITRD_ROOT)/tests/
+	tar --format=ustar -cf $(INITRD_TAR) -C $(INITRD_ROOT) .
+
+$(ISO): $(KERNEL_ELF) $(INITRD_TAR) boot/limine.conf $(LIMINE_TOOL)
+	@if [ ! -f "$(DOOM_WAD)" ]; then \
+		echo "ERROR: $(DOOM_WAD) not found in project root. Please place DOOM.WAD there and retry." >&2; \
+		exit 1; \
+	fi
 	rm -rf $(ISO_ROOT)
-	mkdir -p $(ISO_ROOT)/boot/limine $(ISO_ROOT)/tests
+	mkdir -p $(ISO_ROOT)/boot/limine
 	cp $(KERNEL_ELF) $(ISO_ROOT)/boot/brunos64.elf
-	cp $(USER_TEST_ELFS) $(ISO_ROOT)/tests/
+	cp $(INITRD_TAR) $(ISO_ROOT)/boot/initrd.tar
+	cp $(DOOM_WAD) $(ISO_ROOT)/DOOM.WAD
 	cp boot/limine.conf $(ISO_ROOT)/boot/limine/limine.conf
 	cp $(LIMINE_DIR)/limine-bios.sys $(ISO_ROOT)/boot/limine/limine-bios.sys
 	cp $(LIMINE_DIR)/limine-bios-cd.bin $(ISO_ROOT)/boot/limine/limine-bios-cd.bin

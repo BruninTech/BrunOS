@@ -14,6 +14,7 @@
 #include "drivers/pit.h"
 #include "drivers/ps2.h"
 #include "drivers/serial.h"
+#include "fs/vfs.h"
 #include "lib/font8x16.h"
 #include "lib/kprintf.h"
 #include "lib/string.h"
@@ -246,7 +247,7 @@ static void draw_header(void) {
     fb_draw_string(58, 16, "BrunOS 64  |  PS/2 Input Test", g_ui.c.white, g_ui.c.bar_bg);
 
     char badge[32];
-    ksnprintf(badge, sizeof(badge), "[%s]  Milestone 7", kbd_layout_name(kbd_get_layout()));
+    ksnprintf(badge, sizeof(badge), "[%s]  Milestone 8", kbd_layout_name(kbd_get_layout()));
     size_t blen = strlen(badge);
     uint64_t bx = (w > blen * FONT_WIDTH + 24) ? (w - blen * FONT_WIDTH - 24) : 24;
     fb_draw_string(bx, 16, badge, tile_br, g_ui.c.bar_bg);
@@ -658,7 +659,7 @@ static void init_thread(void *arg) {
     (void)arg;
 
     sched_run_tests();
-    user_run_tests(module_request.response);
+    user_run_tests();
 
     ui_init_layout();
     draw_full_dashboard();
@@ -749,6 +750,8 @@ void kmain(void) {
             KHEAP_BASE, (uint64_t)(heap_total_bytes() / 1024u), (uint64_t)heap_free_bytes());
 
     mm_run_stress_tests();
+
+    vfs_init(module_request.response);
 
     ps2_init((int32_t)fb_width(), (int32_t)fb_height());
     kprintf("[OK] PS/2 initialized: keyboard=%s (default), mouse=%s (IRQ1 + IRQ12)\n",
