@@ -1,5 +1,6 @@
-CC := clang
-LD := ld.lld
+CC := /usr/bin/clang
+LD := /usr/bin/ld.lld
+AS := nasm
 
 KERNEL_ELF := build/brunos64.elf
 ISO := build/brunos64.iso
@@ -9,11 +10,15 @@ LIMINE_TOOL := $(LIMINE_DIR)/limine
 
 KERNEL_SRCS := $(shell find kernel/src -type f -name '*.c' | sort)
 KERNEL_OBJS := $(patsubst kernel/src/%.c,build/obj/kernel/%.o,$(KERNEL_SRCS))
+KERNEL_ASM_SRCS := $(shell find kernel/src -type f -name '*.asm' | sort)
+KERNEL_ASM_OBJS := $(patsubst kernel/src/%.asm,build/obj/kernel/%.asm.o,$(KERNEL_ASM_SRCS))
 
 CFLAGS := --target=x86_64-elf -Wall -Wextra -Werror -std=gnu11 -g -O2 \
           -ffreestanding -fno-stack-protector -fno-stack-check -fno-lto -fno-PIC \
           -m64 -march=x86-64 -mno-80387 -mno-mmx -mno-sse -mno-sse2 -mno-red-zone \
           -mcmodel=kernel -Ikernel/include
+
+ASFLAGS := -f elf64 -g -F dwarf
 
 LDFLAGS := -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 -T kernel/linker.ld
 
@@ -28,9 +33,13 @@ build/obj/kernel/%.o: kernel/src/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(KERNEL_ELF): $(KERNEL_OBJS) kernel/linker.ld
+build/obj/kernel/%.asm.o: kernel/src/%.asm
 	@mkdir -p $(dir $@)
-	$(LD) $(LDFLAGS) $(KERNEL_OBJS) -o $@
+	$(AS) $(ASFLAGS) $< -o $@
+
+$(KERNEL_ELF): $(KERNEL_OBJS) $(KERNEL_ASM_OBJS) kernel/linker.ld
+	@mkdir -p $(dir $@)
+	$(LD) $(LDFLAGS) $(KERNEL_OBJS) $(KERNEL_ASM_OBJS) -o $@
 
 $(ISO): $(KERNEL_ELF) boot/limine.conf $(LIMINE_TOOL)
 	rm -rf $(ISO_ROOT)

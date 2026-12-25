@@ -5,8 +5,8 @@ ISO="build/brunos64.iso"
 SERIAL_LOG="serial.log"
 MON_SOCK="/tmp/brunos-mon.sock"
 SCREEN_PPM="build/screen.ppm"
-SCREEN_PNG="build/screen.png"
-EXPECTED="[OK] Milestone 1 complete"
+EXPECTED="${1:-[OK] Milestone 2 complete}"
+SCREEN_PNG="${2:-build/screen.png}"
 TIMEOUT_SEC=15
 
 if [[ ! -f "$ISO" ]]; then
@@ -111,4 +111,4 @@ if (( FOUND != 1 )); then
     exit 1
 fi
 
-echo "PASS: Milestone 1 test succeeded."
+echo "PASS: Test succeeded (${EXPECTED})."

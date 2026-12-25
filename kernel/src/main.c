@@ -3,6 +3,8 @@
 #include <stdint.h>
 
 #include "limine.h"
+#include "arch/gdt.h"
+#include "arch/idt.h"
 #include "drivers/console.h"
 #include "drivers/fb.h"
 #include "drivers/serial.h"
@@ -75,7 +77,7 @@ static void draw_header(void) {
 
     fb_draw_string(58, 16, "BrunOS 64", white, bar_bg);
     if (w > 220) {
-        fb_draw_string(w - 112, 16, "Milestone 1", tile_br, bar_bg);
+        fb_draw_string(w - 112, 16, "Milestone 2", tile_br, bar_bg);
     }
 }
 
@@ -157,7 +159,11 @@ void kmain(void) {
     kprintf("Symbols      : 0123456789 !\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~\n\n");
 
     console_set_color(ok_col, bg);
-    kprintf("[OK] Milestone 1 complete: Long mode, serial, framebuffer, text console.\n");
+    gdt_init();
+    kprintf("[OK] GDT + TSS loaded (kernel/user descriptors + IST1 for #DF)\n");
+    idt_init();
+    kprintf("[OK] IDT loaded (256 entries, 32 exception handlers)\n");
+    kprintf("[OK] Milestone 2 complete: GDT, IDT, exception handlers, panic screen.\n");
 
     halt_forever();
 }
