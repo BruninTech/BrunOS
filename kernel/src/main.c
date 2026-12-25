@@ -329,10 +329,7 @@ static void draw_hist_card(void) {
         }
 
         char ch_buf[8];
-        if (ev->ch >= 0x20 && ev->ch <= 0x7E) {
-            ch_buf[0] = (char)ev->ch;
-            ch_buf[1] = '\0';
-        } else if (ev->ch == 0xE7 || ev->ch == 0xC7) {
+        if ((ev->ch >= 0x20 && ev->ch <= 0x7E) || ev->ch >= 0xA0) {
             ch_buf[0] = (char)ev->ch;
             ch_buf[1] = '\0';
         } else if (ev->ch == '\n') {
@@ -508,14 +505,16 @@ static void draw_full_dashboard(void) {
 
 static void log_key_event_serial(const struct key_event *ev) {
     char ch_str[12];
-    if (ev->ch == 0xE7) {
-        ch_str[0] = (char)0xC3; ch_str[1] = (char)0xA7; ch_str[2] = '\0'; /* UTF-8 ç */
-    } else if (ev->ch == 0xC7) {
-        ch_str[0] = (char)0xC3; ch_str[1] = (char)0x87; ch_str[2] = '\0'; /* UTF-8 Ç */
+    if (ev->ch >= 0x80) {
+        ch_str[0] = (char)(0xC0u | (ev->ch >> 6));
+        ch_str[1] = (char)(0x80u | (ev->ch & 0x3Fu));
+        ch_str[2] = '\0';
     } else if (ev->ch >= 0x20 && ev->ch <= 0x7E) {
-        ch_str[0] = (char)ev->ch; ch_str[1] = '\0';
+        ch_str[0] = (char)ev->ch;
+        ch_str[1] = '\0';
     } else {
-        ch_str[0] = '-'; ch_str[1] = '\0';
+        ch_str[0] = '-';
+        ch_str[1] = '\0';
     }
 
     char msg[128];

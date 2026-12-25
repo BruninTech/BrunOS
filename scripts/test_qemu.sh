@@ -70,8 +70,11 @@ done
 sleep 0.3
 
 if (( FOUND == 1 )) && [[ "$INTERACTIVE" == "auto" && "$EXPECTED" == *"Milestone 5 complete"* ]]; then
-    # Test ABNT2 default typing: "ola ç;/ " + extended keys (RCTRL, UP, RIGHT)
-    for k in o l a spc semicolon slash alt_r-q spc ctrl_r up right; do
+    # Test ABNT2 default typing: "ola ç;/ " + dead keys "áàãâü" + extra keys (0x73, 0x7e) + extended keys
+    for k in o l a spc semicolon slash alt_r-q spc \
+             bracket_left a shift-bracket_left a apostrophe a shift-apostrophe a shift-6 u spc \
+             0x73 shift-0x73 0x7e spc \
+             ctrl_r up right; do
         mon_cmd "sendkey ${k}"
     done
     # Switch ABNT2 -> US with F2, then type ";/:?"
@@ -147,6 +150,15 @@ if [[ "$INTERACTIVE" == "auto" && "$EXPECTED" == *"Milestone 5 complete"* ]]; th
         "[KEY] DOWN key=SEMI scan=0x27 ext=0" \
         "ch=ç" \
         "[KEY] UP key=SEMI" \
+        "ch=á" \
+        "ch=à" \
+        "ch=ã" \
+        "ch=â" \
+        "ch=ü" \
+        "[KEY] DOWN key=ABNT_/ scan=0x73 ext=0" \
+        "[KEY] UP key=ABNT_/ scan=0x73 ext=0" \
+        "[KEY] DOWN key=ABNT_. scan=0x7e ext=0" \
+        "[KEY] UP key=ABNT_. scan=0x7e ext=0" \
         "[KEY] DOWN key=RCTRL scan=0x1d ext=1" \
         "[KEY] UP key=RCTRL scan=0x1d ext=1" \
         "[KEY] DOWN key=ALTGR scan=0x38 ext=1" \

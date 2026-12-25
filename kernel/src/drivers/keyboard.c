@@ -8,10 +8,127 @@ static volatile uint32_t g_head = 0;
 static volatile uint32_t g_tail = 0;
 static volatile uint64_t g_dropped = 0;
 
+enum dead_key {
+    DEAD_NONE = 0,
+    DEAD_ACUTE,
+    DEAD_GRAVE,
+    DEAD_TILDE,
+    DEAD_CIRCUMFLEX,
+    DEAD_DIAERESIS
+};
+
 static volatile uint8_t g_modifiers = 0;
 static volatile uint8_t g_e0_prefix = 0;
 static volatile uint8_t g_e1_skip = 0;
+static volatile uint8_t g_dead_key = DEAD_NONE;
 static volatile enum kbd_layout g_layout = KBD_LAYOUT_ABNT2;
+
+static bool is_modifier_key(uint16_t key) {
+    switch (key) {
+    case KEY_LSHIFT:
+    case KEY_RSHIFT:
+    case KEY_LCTRL:
+    case KEY_RCTRL:
+    case KEY_LALT:
+    case KEY_RALT:
+    case KEY_CAPS_LOCK:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static uint8_t dead_key_standalone(uint8_t dead) {
+    switch (dead) {
+    case DEAD_ACUTE:      return 0xB4; /* ´ */
+    case DEAD_GRAVE:      return '`';
+    case DEAD_TILDE:      return '~';
+    case DEAD_CIRCUMFLEX: return '^';
+    case DEAD_DIAERESIS:  return 0xA8; /* ¨ */
+    default:              return 0;
+    }
+}
+
+static uint8_t abnt2_dead_key_for(uint16_t key, uint8_t mods) {
+    bool shift = (mods & KEY_MOD_SHIFT) != 0;
+    bool altgr = (mods & KEY_MOD_RALT) != 0;
+    if (altgr) {
+        return DEAD_NONE;
+    }
+    switch (key) {
+    case KEY_LBRACKET:   return shift ? DEAD_GRAVE      : DEAD_ACUTE;
+    case KEY_APOSTROPHE: return shift ? DEAD_CIRCUMFLEX : DEAD_TILDE;
+    case KEY_6:          return shift ? DEAD_DIAERESIS  : DEAD_NONE;
+    default:             return DEAD_NONE;
+    }
+}
+
+static uint8_t compose_dead_key(uint8_t dead, uint8_t base) {
+    switch (dead) {
+    case DEAD_ACUTE:
+        switch (base) {
+        case 'a': return 0xE1; case 'A': return 0xC1;
+        case 'e': return 0xE9; case 'E': return 0xC9;
+        case 'i': return 0xED; case 'I': return 0xCD;
+        case 'o': return 0xF3; case 'O': return 0xD3;
+        case 'u': return 0xFA; case 'U': return 0xDA;
+        case 'c': return 0xE7; case 'C': return 0xC7;
+        default:  return 0;
+        }
+    case DEAD_GRAVE:
+        switch (base) {
+        case 'a': return 0xE0; case 'A': return 0xC0;
+        case 'e': return 0xE8; case 'E': return 0xC8;
+        case 'i': return 0xEC; case 'I': return 0xCC;
+        case 'o': return 0xF2; case 'O': return 0xD2;
+        case 'u': return 0xF9; case 'U': return 0xD9;
+        default:  return 0;
+        }
+    case DEAD_TILDE:
+        switch (base) {
+        case 'a': return 0xE3; case 'A': return 0xC3;
+        case 'n': return 0xF1; case 'N': return 0xD1;
+        case 'o': return 0xF5; case 'O': return 0xD5;
+        default:  return 0;
+        }
+    case DEAD_CIRCUMFLEX:
+        switch (base) {
+        case 'a': return 0xE2; case 'A': return 0xC2;
+        case 'e': return 0xEA; case 'E': return 0xCA;
+        case 'i': return 0xEE; case 'I': return 0xCE;
+        case 'o': return 0xF4; case 'O': return 0xD4;
+        case 'u': return 0xFB; case 'U': return 0xDB;
+        default:  return 0;
+        }
+    case DEAD_DIAERESIS:
+        switch (base) {
+        case 'a': return 0xE4; case 'A': return 0xC4;
+        case 'e': return 0xEB; case 'E': return 0xCB;
+        case 'i': return 0xEF; case 'I': return 0xCF;
+        case 'o': return 0xF6; case 'O': return 0xD6;
+        case 'u': return 0xFC; case 'U': return 0xDC;
+        default:  return 0;
+        }
+    default:
+        return 0;
+    }
+}
+
+static void enqueue_event(uint16_t key, uint8_t sc, uint8_t pressed,
+                          uint8_t ext, uint8_t mods, uint8_t ch) {
+    uint32_t next_head = (g_head + 1u) & KBD_QUEUE_MASK;
+    if (next_head == g_tail) {
+        g_dropped++;
+        return;
+    }
+    g_queue[g_head].keycode   = key;
+    g_queue[g_head].scancode  = sc;
+    g_queue[g_head].pressed   = pressed;
+    g_queue[g_head].extended  = ext;
+    g_queue[g_head].modifiers = mods;
+    g_queue[g_head].ch        = ch;
+    g_head = next_head;
+}
 
 static uint16_t translate_set1(uint8_t sc, uint8_t extended) {
     if (extended) {
@@ -138,10 +255,9 @@ static uint8_t translate_char(uint16_t key, uint8_t mods, enum kbd_layout layout
 
     if (altgr && layout == KBD_LAYOUT_ABNT2) {
         switch (key) {
-        case KEY_Q: return '/';
-        case KEY_W: return '?';
-        case KEY_E: return 0;
-        case KEY_RBRACKET: return 0;
+        case KEY_Q:          return '/';
+        case KEY_W:          return '?';
+        case KEY_ABNT_SLASH: return 0xB0; /* ° */
         default: break;
         }
     }
@@ -198,7 +314,7 @@ static uint8_t translate_char(uint16_t key, uint8_t mods, enum kbd_layout layout
     case KEY_KP_STAR:   return '*';
     case KEY_KP_MINUS:  return '-';
     case KEY_KP_PLUS:   return '+';
-    case KEY_KP_DOT:
+    case KEY_KP_DOT:      return (uint8_t)(layout == KBD_LAYOUT_ABNT2 ? ',' : '.');
     case KEY_ABNT_KP_DOT: return '.';
 
     default:
@@ -212,7 +328,7 @@ static uint8_t translate_char(uint16_t key, uint8_t mods, enum kbd_layout layout
         case KEY_ABNT_SLASH:     return (uint8_t)(shift ? '?' : '/');
         case KEY_INTL_BACKSLASH: return (uint8_t)(shift ? '|' : '\\');
         case KEY_GRAVE:          return (uint8_t)(shift ? '"' : '\'');
-        case KEY_LBRACKET:       return (uint8_t)(shift ? '`' : '\'');
+        case KEY_LBRACKET:       return (uint8_t)(shift ? '`' : 0xB4); /* ` / ´ */
         case KEY_RBRACKET:       return (uint8_t)(shift ? '{' : '[');
         case KEY_APOSTROPHE:     return (uint8_t)(shift ? '^' : '~');
         case KEY_BACKSLASH:      return (uint8_t)(shift ? '}' : ']');
@@ -241,6 +357,7 @@ void kbd_init(void) {
     g_modifiers = 0;
     g_e0_prefix = 0;
     g_e1_skip = 0;
+    g_dead_key = DEAD_NONE;
     g_layout = KBD_LAYOUT_ABNT2;
 }
 
@@ -296,21 +413,51 @@ void kbd_handle_scancode(uint8_t raw) {
     }
 
     uint8_t mods = g_modifiers;
-    uint8_t ch = (pressed && key != KEY_NONE) ? translate_char(key, mods, g_layout) : 0;
+    uint8_t ch = 0;
 
-    uint32_t next_head = (g_head + 1u) & KBD_QUEUE_MASK;
-    if (next_head == g_tail) {
-        g_dropped++;
-        return;
+    if (pressed && key != KEY_NONE) {
+        if (is_modifier_key(key)) {
+            /* Modifiers never consume or clear a pending dead key. */
+            ch = 0;
+        } else if (g_layout == KBD_LAYOUT_ABNT2) {
+            uint8_t new_dead = abnt2_dead_key_for(key, mods);
+            if (new_dead != DEAD_NONE) {
+                if (g_dead_key == DEAD_NONE) {
+                    g_dead_key = new_dead;
+                    ch = 0;
+                } else if (g_dead_key == new_dead) {
+                    ch = dead_key_standalone(new_dead);
+                    g_dead_key = DEAD_NONE;
+                } else {
+                    ch = dead_key_standalone(g_dead_key);
+                    g_dead_key = new_dead;
+                }
+            } else {
+                uint8_t base = translate_char(key, mods, g_layout);
+                if (g_dead_key != DEAD_NONE) {
+                    uint8_t pending = g_dead_key;
+                    g_dead_key = DEAD_NONE;
+                    if (base == ' ') {
+                        ch = dead_key_standalone(pending);
+                    } else {
+                        uint8_t composed = compose_dead_key(pending, base);
+                        if (composed != 0) {
+                            ch = composed;
+                        } else {
+                            enqueue_event(KEY_NONE, 0, 1, 0, mods, dead_key_standalone(pending));
+                            ch = base;
+                        }
+                    }
+                } else {
+                    ch = base;
+                }
+            }
+        } else {
+            ch = translate_char(key, mods, g_layout);
+        }
     }
 
-    g_queue[g_head].keycode   = key;
-    g_queue[g_head].scancode  = sc;
-    g_queue[g_head].pressed   = pressed;
-    g_queue[g_head].extended  = ext;
-    g_queue[g_head].modifiers = mods;
-    g_queue[g_head].ch        = ch;
-    g_head = next_head;
+    enqueue_event(key, sc, pressed, ext, mods, ch);
 }
 
 bool kbd_pop_event(struct key_event *out) {
@@ -324,6 +471,7 @@ bool kbd_pop_event(struct key_event *out) {
 
 void kbd_set_layout(enum kbd_layout layout) {
     g_layout = layout;
+    g_dead_key = DEAD_NONE;
 }
 
 enum kbd_layout kbd_get_layout(void) {
@@ -332,6 +480,7 @@ enum kbd_layout kbd_get_layout(void) {
 
 void kbd_toggle_layout(void) {
     g_layout = (g_layout == KBD_LAYOUT_ABNT2) ? KBD_LAYOUT_US : KBD_LAYOUT_ABNT2;
+    g_dead_key = DEAD_NONE;
 }
 
 const char *kbd_layout_name(enum kbd_layout layout) {
