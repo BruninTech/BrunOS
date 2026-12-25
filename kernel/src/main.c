@@ -75,30 +75,32 @@ static void halt_forever(void) {
 }
 
 /* =========================================================================
- * Software Mouse Cursor (12x18 arrow, save/restore underlying pixels)
+ * Software Mouse Cursor (12x19 arrow, save/restore underlying pixels)
+ * X = black, . = white, space = transparent, hotspot at top-left (0, 0).
  * ========================================================================= */
 #define CURSOR_W 12
-#define CURSOR_H 18
+#define CURSOR_H 19
 
 static const char *const g_cursor_shape[CURSOR_H] = {
-    "X...........",
-    "XX..........",
-    "XOX.........",
-    "XOOX........",
-    "XOOOX.......",
-    "XOOOOX......",
-    "XOOOOOX.....",
-    "XOOOOOOX....",
-    "XOOOOOOOX...",
-    "XOOOOOOOOX..",
-    "XOOOOOOOOOX.",
-    "XOOOOXXXXXX.",
-    "XOOOX.......",
-    "XOXOOX......",
-    "XX.XOOX.....",
-    "X..XOOX.....",
-    "....XX......",
-    "............"
+    "X           ",
+    "XX          ",
+    "X.X         ",
+    "X..X        ",
+    "X...X       ",
+    "X....X      ",
+    "X.....X     ",
+    "X......X    ",
+    "X.......X   ",
+    "X........X  ",
+    "X.........X ",
+    "X......XXXXX",
+    "X...X..X    ",
+    "X..XX..X    ",
+    "X.X  X..X   ",
+    "XX   X..X   ",
+    "X     X..X  ",
+    "      X..X  ",
+    "       XX   "
 };
 
 static uint32_t g_cursor_under[CURSOR_H][CURSOR_W];
@@ -118,7 +120,7 @@ static void cursor_hide(void) {
         for (int32_t col = 0; col < CURSOR_W; col++) {
             int32_t px = g_cursor_x + col;
             if (px < 0 || px >= w) continue;
-            if (g_cursor_shape[row][col] != '.') {
+            if (g_cursor_shape[row][col] != ' ') {
                 fb_put_pixel((uint64_t)px, (uint64_t)py, g_cursor_under[row][col]);
             }
         }
@@ -141,7 +143,7 @@ static void cursor_show(void) {
             int32_t px = g_cursor_x + col;
             if (px < 0 || px >= w) continue;
             char ch = g_cursor_shape[row][col];
-            if (ch != '.') {
+            if (ch != ' ') {
                 g_cursor_under[row][col] = fb_get_pixel((uint64_t)px, (uint64_t)py);
                 fb_put_pixel((uint64_t)px, (uint64_t)py, (ch == 'X') ? black : white);
             }
@@ -408,7 +410,12 @@ static void draw_mouse_stats(void) {
 
 static void draw_mouse_pad_frame(void) {
     struct ui_rect p = g_ui.pad_rect;
+    uint32_t light_bg = fb_pack_rgb(0xF1, 0xF5, 0xF9);
     fb_fill_rect(p.x, p.y, p.w, p.h, g_ui.c.pad_bg);
+    if (p.h > 30 && p.w > 4) {
+        uint64_t half_w = (p.w - 2) / 2;
+        fb_fill_rect(p.x + 1 + half_w, p.y + 28, p.w - 2 - half_w, p.h - 29, light_bg);
+    }
     fb_fill_rect(p.x, p.y, p.w, 1, g_ui.c.border);
     fb_fill_rect(p.x, p.y + p.h - 1, p.w, 1, g_ui.c.border);
     fb_fill_rect(p.x, p.y, 1, p.h, g_ui.c.border);
