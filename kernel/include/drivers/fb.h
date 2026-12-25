@@ -7,6 +7,7 @@
 void fb_init(struct limine_framebuffer *fb);
 uint32_t fb_pack_rgb(uint8_t r, uint8_t g, uint8_t b);
 void fb_put_pixel(uint64_t x, uint64_t y, uint32_t color);
+uint32_t fb_get_pixel(uint64_t x, uint64_t y);
 void fb_fill_rect(uint64_t x, uint64_t y, uint64_t w, uint64_t h, uint32_t color);
 void fb_clear(uint32_t color);
 void fb_draw_glyph(uint64_t x, uint64_t y, char c, uint32_t fg, uint32_t bg);

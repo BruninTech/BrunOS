@@ -46,6 +46,21 @@ void fb_put_pixel(uint64_t x, uint64_t y, uint32_t color) {
     }
 }
 
+uint32_t fb_get_pixel(uint64_t x, uint64_t y) {
+    if (g_fb_addr == NULL || x >= g_fb.width || y >= g_fb.height) {
+        return 0;
+    }
+    const uint8_t *src = g_fb_addr + y * g_fb.pitch + x * g_bytes_per_pixel;
+    if (g_bytes_per_pixel == 4) {
+        return *(const uint32_t *)src;
+    } else if (g_bytes_per_pixel == 3) {
+        return (uint32_t)src[0] | ((uint32_t)src[1] << 8) | ((uint32_t)src[2] << 16);
+    } else if (g_bytes_per_pixel == 2) {
+        return (uint32_t)(*(const uint16_t *)src);
+    }
+    return 0;
+}
+
 void fb_fill_rect(uint64_t x, uint64_t y, uint64_t w, uint64_t h, uint32_t color) {
     if (g_fb_addr == NULL || x >= g_fb.width || y >= g_fb.height) {
         return;

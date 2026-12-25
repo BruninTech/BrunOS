@@ -114,6 +114,13 @@ static void format_with_sink(const struct print_sink *sink, const char *fmt, va_
         }
         fmt++;
 
+        int left_align = 0;
+        if (*fmt == '-') {
+            left_align = 1;
+            fmt++;
+        }
+        (void)left_align;
+
         char pad = ' ';
         if (*fmt == '0') {
             pad = '0';

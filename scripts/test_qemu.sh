@@ -5,8 +5,9 @@ ISO="build/brunos64.iso"
 SERIAL_LOG="serial.log"
 MON_SOCK="/tmp/brunos-mon.sock"
 SCREEN_PPM="build/screen.ppm"
-EXPECTED="${1:-[OK] Milestone 4 complete}"
+EXPECTED="${1:-[OK] Milestone 5 complete}"
 SCREEN_PNG="${2:-build/screen.png}"
+INTERACTIVE="${3:-auto}"
 TIMEOUT_SEC=15
 
 if [[ ! -f "$ISO" ]]; then
@@ -45,6 +46,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
+mon_cmd() {
+    echo "$1" | socat - "UNIX-CONNECT:${MON_SOCK}" >/dev/null 2>&1 || true
+    sleep 0.08
+}
+
 FOUND=0
 ELAPSED=0
 MAX_TICKS=$((TIMEOUT_SEC * 10))
@@ -61,8 +67,33 @@ while (( ELAPSED < MAX_TICKS )); do
     ELAPSED=$((ELAPSED + 1))
 done
 
-# Give framebuffer rendering a brief moment to settle before dumping.
 sleep 0.3
+
+if (( FOUND == 1 )) && [[ "$INTERACTIVE" == "auto" && "$EXPECTED" == *"Milestone 5 complete"* ]]; then
+    # Test ABNT2 default typing: "ola ç;/ " + extended keys (RCTRL, UP, RIGHT)
+    for k in o l a spc semicolon slash alt_r-q spc ctrl_r up right; do
+        mon_cmd "sendkey ${k}"
+    done
+    # Switch ABNT2 -> US with F2, then type ";/:?"
+    mon_cmd "sendkey f2"
+    for k in semicolon slash shift-semicolon shift-slash; do
+        mon_cmd "sendkey ${k}"
+    done
+
+    # Test PS/2 mouse move + left click (1) + right click (2) + middle click (4)
+    mon_cmd "mouse_move 120 -40"
+    mon_cmd "mouse_move 80 60"
+    mon_cmd "mouse_button 1"
+    sleep 0.1
+    mon_cmd "mouse_button 0"
+    mon_cmd "mouse_button 2"
+    sleep 0.1
+    mon_cmd "mouse_button 0"
+    mon_cmd "mouse_button 4"
+    sleep 0.1
+    mon_cmd "mouse_button 0"
+    sleep 0.2
+fi
 
 if [[ -S "$MON_SOCK" ]]; then
     echo "screendump ${SCREEN_PPM}" | socat - "UNIX-CONNECT:${MON_SOCK}" >/dev/null 2>&1 || true
@@ -109,6 +140,29 @@ fi
 if (( FOUND != 1 )); then
     echo "ERROR: Expected marker not found in ${SERIAL_LOG}: ${EXPECTED}" >&2
     exit 1
+fi
+
+if [[ "$INTERACTIVE" == "auto" && "$EXPECTED" == *"Milestone 5 complete"* ]]; then
+    for pat in \
+        "[KEY] DOWN key=SEMI scan=0x27 ext=0" \
+        "ch=ç" \
+        "[KEY] UP key=SEMI" \
+        "[KEY] DOWN key=RCTRL scan=0x1d ext=1" \
+        "[KEY] UP key=RCTRL scan=0x1d ext=1" \
+        "[KEY] DOWN key=ALTGR scan=0x38 ext=1" \
+        "[KEY] DOWN key=UP scan=0x48 ext=1" \
+        "[KEY] DOWN key=RIGHT scan=0x4d ext=1" \
+        "[LAYOUT] Switched to US" \
+        "[MOUSE] move pos=" \
+        "buttons=0x01 changed=0x01" \
+        "buttons=0x02 changed=0x02" \
+        "buttons=0x04 changed=0x04"; do
+        if ! grep -qF "$pat" "$SERIAL_LOG"; then
+            echo "ERROR: Missing expected input event in ${SERIAL_LOG}: ${pat}" >&2
+            exit 1
+        fi
+    done
+    # QEMU button bitmask: bit 1 = right (0x02 in PS/2 standard packet), check both carefully.
 fi
 
 echo "PASS: Test succeeded (${EXPECTED})."

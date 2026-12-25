@@ -7,10 +7,15 @@
 #include "arch/idt.h"
 #include "drivers/console.h"
 #include "drivers/fb.h"
+#include "drivers/keyboard.h"
+#include "drivers/mouse.h"
 #include "drivers/pic.h"
 #include "drivers/pit.h"
+#include "drivers/ps2.h"
 #include "drivers/serial.h"
+#include "lib/font8x16.h"
 #include "lib/kprintf.h"
+#include "lib/string.h"
 #include "mm/heap.h"
 #include "mm/mm_test.h"
 #include "mm/pmm.h"
@@ -67,20 +72,156 @@ static void halt_forever(void) {
     }
 }
 
+/* =========================================================================
+ * Software Mouse Cursor (12x18 arrow, save/restore underlying pixels)
+ * ========================================================================= */
+#define CURSOR_W 12
+#define CURSOR_H 18
+
+static const char *const g_cursor_shape[CURSOR_H] = {
+    "X...........",
+    "XX..........",
+    "XOX.........",
+    "XOOX........",
+    "XOOOX.......",
+    "XOOOOX......",
+    "XOOOOOX.....",
+    "XOOOOOOX....",
+    "XOOOOOOOX...",
+    "XOOOOOOOOX..",
+    "XOOOOOOOOOX.",
+    "XOOOOXXXXXX.",
+    "XOOOX.......",
+    "XOXOOX......",
+    "XX.XOOX.....",
+    "X..XOOX.....",
+    "....XX......",
+    "............"
+};
+
+static uint32_t g_cursor_under[CURSOR_H][CURSOR_W];
+static int32_t  g_cursor_x = 0;
+static int32_t  g_cursor_y = 0;
+static bool     g_cursor_visible = false;
+
+static void cursor_hide(void) {
+    if (!g_cursor_visible) {
+        return;
+    }
+    int32_t w = (int32_t)fb_width();
+    int32_t h = (int32_t)fb_height();
+    for (int32_t row = 0; row < CURSOR_H; row++) {
+        int32_t py = g_cursor_y + row;
+        if (py < 0 || py >= h) continue;
+        for (int32_t col = 0; col < CURSOR_W; col++) {
+            int32_t px = g_cursor_x + col;
+            if (px < 0 || px >= w) continue;
+            if (g_cursor_shape[row][col] != '.') {
+                fb_put_pixel((uint64_t)px, (uint64_t)py, g_cursor_under[row][col]);
+            }
+        }
+    }
+    g_cursor_visible = false;
+}
+
+static void cursor_show(void) {
+    if (g_cursor_visible) {
+        return;
+    }
+    uint32_t black = fb_pack_rgb(0x00, 0x00, 0x00);
+    uint32_t white = fb_pack_rgb(0xFF, 0xFF, 0xFF);
+    int32_t w = (int32_t)fb_width();
+    int32_t h = (int32_t)fb_height();
+    for (int32_t row = 0; row < CURSOR_H; row++) {
+        int32_t py = g_cursor_y + row;
+        if (py < 0 || py >= h) continue;
+        for (int32_t col = 0; col < CURSOR_W; col++) {
+            int32_t px = g_cursor_x + col;
+            if (px < 0 || px >= w) continue;
+            char ch = g_cursor_shape[row][col];
+            if (ch != '.') {
+                g_cursor_under[row][col] = fb_get_pixel((uint64_t)px, (uint64_t)py);
+                fb_put_pixel((uint64_t)px, (uint64_t)py, (ch == 'X') ? black : white);
+            }
+        }
+    }
+    g_cursor_visible = true;
+}
+
+static void cursor_move(int32_t nx, int32_t ny) {
+    if (nx == g_cursor_x && ny == g_cursor_y && g_cursor_visible) {
+        return;
+    }
+    cursor_hide();
+    g_cursor_x = nx;
+    g_cursor_y = ny;
+    cursor_show();
+}
+
+/* =========================================================================
+ * Milestone 5 Input Test Dashboard State & Layout
+ * ========================================================================= */
+#define TEXT_BUF_MAX  512
+#define HIST_MAX      14
+
+struct ui_rect {
+    uint64_t x, y, w, h;
+};
+
+struct ui_colors {
+    uint32_t bg, card_bg, bar_bg, bar_accent, border, accent;
+    uint32_t fg, muted, ok, warn, red, white, btn_bg, btn_active, pad_bg;
+};
+
+struct ui_state {
+    struct ui_colors c;
+    struct ui_rect text_card;
+    struct ui_rect hist_card;
+    struct ui_rect mouse_card;
+    struct ui_rect toggle_btn;
+    struct ui_rect target_btn;
+    struct ui_rect pad_rect;
+    uint64_t status_y;
+
+    uint8_t text_buf[TEXT_BUF_MAX];
+    size_t  text_len;
+
+    struct key_event hist[HIST_MAX];
+    uint32_t hist_seq[HIST_MAX];
+    size_t hist_count;
+    uint32_t next_seq;
+
+    int32_t  last_dx, last_dy;
+    uint32_t clicks_l, clicks_m, clicks_r;
+    uint32_t target_hits;
+};
+
+static struct ui_state g_ui;
+
+static bool point_in_rect(int32_t px, int32_t py, struct ui_rect r) {
+    return px >= (int32_t)r.x && px < (int32_t)(r.x + r.w) &&
+           py >= (int32_t)r.y && py < (int32_t)(r.y + r.h);
+}
+
+static void draw_card_frame(struct ui_rect r, const char *title) {
+    fb_fill_rect(r.x, r.y, r.w, r.h, g_ui.c.card_bg);
+    fb_fill_rect(r.x, r.y, r.w, 2, g_ui.c.bar_accent);
+    fb_fill_rect(r.x, r.y + r.h - 1, r.w, 1, g_ui.c.border);
+    fb_fill_rect(r.x, r.y, 1, r.h, g_ui.c.border);
+    fb_fill_rect(r.x + r.w - 1, r.y, 1, r.h, g_ui.c.border);
+    fb_draw_string(r.x + 16, r.y + 12, title, g_ui.c.accent, g_ui.c.card_bg);
+}
+
 static void draw_header(void) {
     uint64_t w = fb_width();
-    uint32_t bar_bg = fb_pack_rgb(0x00, 0x78, 0xD7);      /* Flat Windows 8.1 blue */
-    uint32_t bar_accent = fb_pack_rgb(0x00, 0xA4, 0xEF);  /* Crisp sky accent */
-    uint32_t white = fb_pack_rgb(0xFF, 0xFF, 0xFF);
     uint32_t tile_tl = fb_pack_rgb(0xFF, 0xFF, 0xFF);
     uint32_t tile_tr = fb_pack_rgb(0xB3, 0xE5, 0xFC);
     uint32_t tile_bl = fb_pack_rgb(0x81, 0xD4, 0xFA);
     uint32_t tile_br = fb_pack_rgb(0xE1, 0xF5, 0xFE);
 
-    fb_fill_rect(0, 0, w, 48, bar_bg);
-    fb_fill_rect(0, 48, w, 2, bar_accent);
+    fb_fill_rect(0, 0, w, 48, g_ui.c.bar_bg);
+    fb_fill_rect(0, 48, w, 2, g_ui.c.bar_accent);
 
-    /* Original 4-tile geometric BrunOS 64 logo */
     uint64_t lx = 24;
     uint64_t ly = 12;
     fb_fill_rect(lx,      ly,      10, 10, tile_tl);
@@ -88,53 +229,409 @@ static void draw_header(void) {
     fb_fill_rect(lx,      ly + 13, 10, 10, tile_bl);
     fb_fill_rect(lx + 13, ly + 13, 10, 10, tile_br);
 
-    fb_draw_string(58, 16, "BrunOS 64", white, bar_bg);
-    if (w > 220) {
-        fb_draw_string(w - 112, 16, "Milestone 4", tile_br, bar_bg);
+    fb_draw_string(58, 16, "BrunOS 64  |  PS/2 Input Test", g_ui.c.white, g_ui.c.bar_bg);
+
+    char badge[32];
+    ksnprintf(badge, sizeof(badge), "[%s]  Milestone 5", kbd_layout_name(kbd_get_layout()));
+    size_t blen = strlen(badge);
+    uint64_t bx = (w > blen * FONT_WIDTH + 24) ? (w - blen * FONT_WIDTH - 24) : 24;
+    fb_draw_string(bx, 16, badge, tile_br, g_ui.c.bar_bg);
+}
+
+static void draw_typed_card(void) {
+    struct ui_rect r = g_ui.text_card;
+    fb_fill_rect(r.x + 1, r.y + 34, r.w - 2, r.h - 35, g_ui.c.card_bg);
+
+    uint64_t cols = (r.w > 32) ? (r.w - 32) / FONT_WIDTH : 1;
+    uint64_t rows = (r.h > 70) ? (r.h - 70) / 20 : 1;
+    uint64_t x0 = r.x + 16;
+    uint64_t y0 = r.y + 40;
+
+    uint64_t cx = 0;
+    uint64_t cy = 0;
+    for (size_t i = 0; i < g_ui.text_len; i++) {
+        uint8_t ch = g_ui.text_buf[i];
+        if (ch == '\n') {
+            cx = 0;
+            cy++;
+            if (cy >= rows) break;
+            continue;
+        }
+        if (ch == '\t') {
+            cx += 4 - (cx % 4);
+            if (cx >= cols) {
+                cx = 0;
+                cy++;
+            }
+            if (cy >= rows) break;
+            continue;
+        }
+        fb_draw_glyph(x0 + cx * FONT_WIDTH, y0 + cy * 20, (char)ch, g_ui.c.white, g_ui.c.card_bg);
+        cx++;
+        if (cx >= cols) {
+            cx = 0;
+            cy++;
+            if (cy >= rows) break;
+        }
+    }
+
+    if (cy < rows && cx < cols) {
+        fb_fill_rect(x0 + cx * FONT_WIDTH, y0 + cy * 20 + 2, 7, 13, g_ui.c.bar_accent);
+    }
+
+    char hint[96];
+    ksnprintf(hint, sizeof(hint),
+              "Layout: %s (default ABNT2) | Press F2 or click Toggle Layout to switch ABNT2/US",
+              kbd_layout_name(kbd_get_layout()));
+    fb_draw_string(r.x + 16, r.y + r.h - 24, hint, g_ui.c.muted, g_ui.c.card_bg);
+}
+
+static void format_mods(uint8_t m, char out[8]) {
+    out[0] = (m & KEY_MOD_SHIFT) ? 'S' : '-';
+    out[1] = (m & KEY_MOD_LCTRL) ? 'c' : ((m & KEY_MOD_RCTRL) ? 'C' : '-');
+    out[2] = (m & KEY_MOD_LALT)  ? 'a' : '-';
+    out[3] = (m & KEY_MOD_RALT)  ? 'G' : '-';
+    out[4] = (m & KEY_MOD_CAPS)  ? 'K' : '-';
+    out[5] = '\0';
+}
+
+static void draw_mod_pill(uint64_t x, uint64_t y, const char *label, bool active) {
+    uint32_t bg = active ? g_ui.c.bar_bg : g_ui.c.pad_bg;
+    uint32_t fg = active ? g_ui.c.white  : g_ui.c.muted;
+    uint64_t w = strlen(label) * FONT_WIDTH + 16;
+    fb_fill_rect(x, y, w, 24, bg);
+    fb_fill_rect(x, y, w, 1, active ? g_ui.c.bar_accent : g_ui.c.border);
+    fb_draw_string(x + 8, y + 4, label, fg, bg);
+}
+
+static void draw_hist_card(void) {
+    struct ui_rect r = g_ui.hist_card;
+    fb_fill_rect(r.x + 1, r.y + 34, r.w - 2, r.h - 35, g_ui.c.card_bg);
+
+    fb_draw_string(r.x + 16, r.y + 38,
+                   "#    EVT  KEY      SCAN   MODS  CH",
+                   g_ui.c.muted, g_ui.c.card_bg);
+    fb_fill_rect(r.x + 16, r.y + 56, r.w - 32, 1, g_ui.c.border);
+
+    size_t max_rows = (r.h > 110) ? (r.h - 110) / 20 : 1;
+    if (max_rows > HIST_MAX) max_rows = HIST_MAX;
+
+    for (size_t i = 0; i < g_ui.hist_count && i < max_rows; i++) {
+        const struct key_event *ev = &g_ui.hist[i];
+        char mods[8];
+        format_mods(ev->modifiers, mods);
+
+        char sc_buf[12];
+        if (ev->extended) {
+            ksnprintf(sc_buf, sizeof(sc_buf), "E0 %02X", ev->scancode);
+        } else {
+            ksnprintf(sc_buf, sizeof(sc_buf), "   %02X", ev->scancode);
+        }
+
+        char ch_buf[8];
+        if (ev->ch >= 0x20 && ev->ch <= 0x7E) {
+            ch_buf[0] = (char)ev->ch;
+            ch_buf[1] = '\0';
+        } else if (ev->ch == 0xE7 || ev->ch == 0xC7) {
+            ch_buf[0] = (char)ev->ch;
+            ch_buf[1] = '\0';
+        } else if (ev->ch == '\n') {
+            ch_buf[0] = '\\'; ch_buf[1] = 'n'; ch_buf[2] = '\0';
+        } else if (ev->ch == '\b') {
+            ch_buf[0] = '\\'; ch_buf[1] = 'b'; ch_buf[2] = '\0';
+        } else if (ev->ch == '\t') {
+            ch_buf[0] = '\\'; ch_buf[1] = 't'; ch_buf[2] = '\0';
+        } else {
+            ch_buf[0] = '-'; ch_buf[1] = '\0';
+        }
+
+        char row[80];
+        ksnprintf(row, sizeof(row), "%03u  %4s %-8s %s  %s  %s",
+                  g_ui.hist_seq[i] % 1000u,
+                  ev->pressed ? "DOWN" : "UP",
+                  kbd_keycode_name(ev->keycode),
+                  sc_buf,
+                  mods,
+                  ch_buf);
+        uint32_t col = ev->pressed ? g_ui.c.ok : g_ui.c.warn;
+        fb_draw_string(r.x + 16, r.y + 64 + i * 20, row, col, g_ui.c.card_bg);
+    }
+
+    uint8_t m = kbd_modifiers();
+    uint64_t py = r.y + r.h - 38;
+    uint64_t px = r.x + 16;
+    draw_mod_pill(px, py, "SHIFT", (m & KEY_MOD_SHIFT) != 0); px += 64;
+    draw_mod_pill(px, py, "LCTL",  (m & KEY_MOD_LCTRL) != 0); px += 56;
+    draw_mod_pill(px, py, "RCTL",  (m & KEY_MOD_RCTRL) != 0); px += 56;
+    draw_mod_pill(px, py, "ALT",   (m & KEY_MOD_LALT)  != 0); px += 48;
+    draw_mod_pill(px, py, "ALTGR", (m & KEY_MOD_RALT)  != 0); px += 64;
+    draw_mod_pill(px, py, "CAPS",  (m & KEY_MOD_CAPS)  != 0);
+}
+
+static void draw_mouse_stats(void) {
+    struct ui_rect r = g_ui.mouse_card;
+    char line[64];
+
+    ksnprintf(line, sizeof(line), "Position : (%d, %d)             ", mouse_x(), mouse_y());
+    fb_draw_string(r.x + 16, r.y + 40, line, g_ui.c.white, g_ui.c.card_bg);
+
+    ksnprintf(line, sizeof(line), "Delta    : (%d, %d)             ", g_ui.last_dx, g_ui.last_dy);
+    fb_draw_string(r.x + 16, r.y + 62, line, g_ui.c.muted, g_ui.c.card_bg);
+
+    uint8_t b = mouse_buttons();
+    uint64_t bx = r.x + 16;
+    uint64_t by = r.y + 88;
+    draw_mod_pill(bx,       by, "LEFT",  (b & MOUSE_BTN_LEFT)   != 0);
+    draw_mod_pill(bx + 62,  by, "MID",   (b & MOUSE_BTN_MIDDLE) != 0);
+    draw_mod_pill(bx + 116, by, "RIGHT", (b & MOUSE_BTN_RIGHT)  != 0);
+
+    ksnprintf(line, sizeof(line), "Clicks   : L=%u  M=%u  R=%u          ",
+              g_ui.clicks_l, g_ui.clicks_m, g_ui.clicks_r);
+    fb_draw_string(r.x + 16, r.y + 122, line, g_ui.c.fg, g_ui.c.card_bg);
+
+    ksnprintf(line, sizeof(line), "Target   : %u hits  |  Mouse: %s  ",
+              g_ui.target_hits, ps2_mouse_present() ? "OK" : "NO");
+    fb_draw_string(r.x + 16, r.y + 144, line, g_ui.c.muted, g_ui.c.card_bg);
+
+    /* Interactive buttons */
+    fb_fill_rect(g_ui.toggle_btn.x, g_ui.toggle_btn.y,
+                 g_ui.toggle_btn.w, g_ui.toggle_btn.h, g_ui.c.btn_bg);
+    fb_fill_rect(g_ui.toggle_btn.x, g_ui.toggle_btn.y,
+                 g_ui.toggle_btn.w, 2, g_ui.c.bar_accent);
+    fb_draw_string(g_ui.toggle_btn.x + 14, g_ui.toggle_btn.y + 9,
+                   "Toggle Layout", g_ui.c.white, g_ui.c.btn_bg);
+
+    fb_fill_rect(g_ui.target_btn.x, g_ui.target_btn.y,
+                 g_ui.target_btn.w, g_ui.target_btn.h, g_ui.c.btn_active);
+    fb_draw_string(g_ui.target_btn.x + 18, g_ui.target_btn.y + 9,
+                   "Click Target", g_ui.c.white, g_ui.c.btn_active);
+}
+
+static void draw_mouse_pad_frame(void) {
+    struct ui_rect p = g_ui.pad_rect;
+    fb_fill_rect(p.x, p.y, p.w, p.h, g_ui.c.pad_bg);
+    fb_fill_rect(p.x, p.y, p.w, 1, g_ui.c.border);
+    fb_fill_rect(p.x, p.y + p.h - 1, p.w, 1, g_ui.c.border);
+    fb_fill_rect(p.x, p.y, 1, p.h, g_ui.c.border);
+    fb_fill_rect(p.x + p.w - 1, p.y, 1, p.h, g_ui.c.border);
+    fb_draw_string(p.x + 10, p.y + 8, "Click Pad (L=blue M=green R=red)", g_ui.c.muted, g_ui.c.pad_bg);
+}
+
+static void draw_status_bar(void) {
+    uint64_t w = fb_width();
+    uint64_t y = g_ui.status_y;
+    uint32_t sbg = g_ui.c.bar_bg;
+
+    uint64_t ms = pit_uptime_ms();
+    uint64_t secs = ms / 1000ULL;
+    uint64_t rem  = ms % 1000ULL;
+    uint64_t mins = secs / 60ULL;
+    uint64_t hrs  = mins / 60ULL;
+
+    char line[128];
+    ksnprintf(line, sizeof(line),
+              "Uptime %02lu:%02lu:%02lu.%03lu  |  Free RAM: %lu MiB  |  Dropped K=%lu M=%lu  |  %lux%lux%u        ",
+              hrs, mins % 60ULL, secs % 60ULL, rem,
+              (pmm_free_page_count() * PAGE_SIZE) / (1024ULL * 1024ULL),
+              kbd_dropped_events(), mouse_dropped_events(),
+              fb_width(), fb_height(), (unsigned)fb_bpp());
+
+    fb_fill_rect(0, y, w, 32, sbg);
+    fb_draw_string(16, y + 8, line, g_ui.c.white, sbg);
+}
+
+static void ui_init_layout(void) {
+    uint64_t w = fb_width();
+    uint64_t h = fb_height();
+    uint64_t pad = 20;
+
+    g_ui.c.bg         = fb_pack_rgb(0x11, 0x18, 0x27);
+    g_ui.c.card_bg    = fb_pack_rgb(0x1E, 0x29, 0x3B);
+    g_ui.c.bar_bg     = fb_pack_rgb(0x00, 0x78, 0xD7);
+    g_ui.c.bar_accent = fb_pack_rgb(0x00, 0xA4, 0xEF);
+    g_ui.c.border     = fb_pack_rgb(0x33, 0x41, 0x55);
+    g_ui.c.accent     = fb_pack_rgb(0x38, 0xBD, 0xF8);
+    g_ui.c.fg         = fb_pack_rgb(0xE5, 0xE7, 0xEB);
+    g_ui.c.muted      = fb_pack_rgb(0x9C, 0xA3, 0xAF);
+    g_ui.c.ok         = fb_pack_rgb(0x4A, 0xDE, 0x80);
+    g_ui.c.warn       = fb_pack_rgb(0xFB, 0xBF, 0x24);
+    g_ui.c.red        = fb_pack_rgb(0xF8, 0x71, 0x71);
+    g_ui.c.white      = fb_pack_rgb(0xFF, 0xFF, 0xFF);
+    g_ui.c.btn_bg     = fb_pack_rgb(0x25, 0x63, 0xEB);
+    g_ui.c.btn_active = fb_pack_rgb(0x0D, 0x94, 0x88);
+    g_ui.c.pad_bg     = fb_pack_rgb(0x0F, 0x17, 0x2A);
+
+    g_ui.status_y = h - 32;
+
+    uint64_t content_w = (w > pad * 2) ? (w - pad * 2) : w;
+    g_ui.text_card = (struct ui_rect){ pad, 68, content_w, 152 };
+
+    uint64_t lower_y = g_ui.text_card.y + g_ui.text_card.h + pad;
+    uint64_t lower_h = (g_ui.status_y > lower_y + pad) ? (g_ui.status_y - lower_y - pad) : 200;
+    uint64_t left_w  = (content_w * 56) / 100;
+    uint64_t right_x = pad + left_w + pad;
+    uint64_t right_w = (content_w > left_w + pad) ? (content_w - left_w - pad) : 200;
+
+    g_ui.hist_card  = (struct ui_rect){ pad, lower_y, left_w, lower_h };
+    g_ui.mouse_card = (struct ui_rect){ right_x, lower_y, right_w, lower_h };
+
+    g_ui.toggle_btn = (struct ui_rect){ right_x + 16, lower_y + 174, 134, 34 };
+    g_ui.target_btn = (struct ui_rect){ right_x + 162, lower_y + 174, 134, 34 };
+
+    uint64_t pad_y = lower_y + 224;
+    uint64_t pad_h = (lower_y + lower_h > pad_y + 16) ? (lower_y + lower_h - pad_y - 16) : 80;
+    g_ui.pad_rect   = (struct ui_rect){ right_x + 16, pad_y, right_w - 32, pad_h };
+
+    g_ui.text_len = 0;
+    g_ui.hist_count = 0;
+    g_ui.next_seq = 1;
+    g_ui.last_dx = 0;
+    g_ui.last_dy = 0;
+    g_ui.clicks_l = 0;
+    g_ui.clicks_m = 0;
+    g_ui.clicks_r = 0;
+    g_ui.target_hits = 0;
+}
+
+static void draw_full_dashboard(void) {
+    fb_clear(g_ui.c.bg);
+    draw_header();
+    draw_card_frame(g_ui.text_card,  "TYPED TEXT (ABNT2 / US)");
+    draw_card_frame(g_ui.hist_card,  "LAST KEY EVENTS (PRESS & RELEASE)");
+    draw_card_frame(g_ui.mouse_card, "PS/2 MOUSE STATE");
+    draw_typed_card();
+    draw_hist_card();
+    draw_mouse_stats();
+    draw_mouse_pad_frame();
+    draw_status_bar();
+}
+
+static void log_key_event_serial(const struct key_event *ev) {
+    char ch_str[12];
+    if (ev->ch == 0xE7) {
+        ch_str[0] = (char)0xC3; ch_str[1] = (char)0xA7; ch_str[2] = '\0'; /* UTF-8 ç */
+    } else if (ev->ch == 0xC7) {
+        ch_str[0] = (char)0xC3; ch_str[1] = (char)0x87; ch_str[2] = '\0'; /* UTF-8 Ç */
+    } else if (ev->ch >= 0x20 && ev->ch <= 0x7E) {
+        ch_str[0] = (char)ev->ch; ch_str[1] = '\0';
+    } else {
+        ch_str[0] = '-'; ch_str[1] = '\0';
+    }
+
+    char msg[128];
+    ksnprintf(msg, sizeof(msg),
+              "[KEY] %s key=%s scan=0x%02x ext=%u mods=0x%02x layout=%s ch=%s\n",
+              ev->pressed ? "DOWN" : "UP",
+              kbd_keycode_name(ev->keycode),
+              ev->scancode,
+              ev->extended,
+              ev->modifiers,
+              kbd_layout_name(kbd_get_layout()),
+              ch_str);
+    serial_puts(msg);
+}
+
+static void push_history(const struct key_event *ev) {
+    size_t move_count = (g_ui.hist_count < HIST_MAX) ? g_ui.hist_count : (HIST_MAX - 1);
+    for (size_t i = move_count; i > 0; i--) {
+        g_ui.hist[i] = g_ui.hist[i - 1];
+        g_ui.hist_seq[i] = g_ui.hist_seq[i - 1];
+    }
+    g_ui.hist[0] = *ev;
+    g_ui.hist_seq[0] = g_ui.next_seq++;
+    if (g_ui.hist_count < HIST_MAX) {
+        g_ui.hist_count++;
     }
 }
 
-static void draw_clock_card_frame(uint64_t x, uint64_t y, uint64_t w, uint64_t h) {
-    uint32_t card_bg = fb_pack_rgb(0x1E, 0x29, 0x3B);
-    uint32_t accent  = fb_pack_rgb(0x00, 0xA4, 0xEF);
-    uint32_t border  = fb_pack_rgb(0x33, 0x41, 0x55);
-    uint32_t title   = fb_pack_rgb(0x38, 0xBD, 0xF8);
+static void handle_key_event(const struct key_event *ev) {
+    log_key_event_serial(ev);
+    push_history(ev);
 
-    fb_fill_rect(x, y, w, h, card_bg);
-    fb_fill_rect(x, y, w, 2, accent);
-    fb_fill_rect(x, y + h - 1, w, 1, border);
-    fb_fill_rect(x, y, 1, h, border);
-    fb_fill_rect(x + w - 1, y, 1, h, border);
+    bool layout_changed = false;
+    if (ev->pressed && ev->keycode == KEY_F2) {
+        kbd_toggle_layout();
+        layout_changed = true;
+        char msg[64];
+        ksnprintf(msg, sizeof(msg), "[LAYOUT] Switched to %s\n",
+                  kbd_layout_name(kbd_get_layout()));
+        serial_puts(msg);
+    }
 
-    fb_draw_string(x + 20, y + 16, "LIVE SYSTEM CLOCK (PIT @ 1000 Hz)", title, card_bg);
+    if (ev->pressed) {
+        if (ev->ch == '\b') {
+            if (g_ui.text_len > 0) {
+                g_ui.text_len--;
+            }
+        } else if (ev->ch != 0) {
+            if (g_ui.text_len + 1 < TEXT_BUF_MAX) {
+                g_ui.text_buf[g_ui.text_len++] = ev->ch;
+            }
+        }
+    }
+
+    cursor_hide();
+    if (layout_changed) {
+        draw_header();
+    }
+    draw_typed_card();
+    draw_hist_card();
+    cursor_show();
 }
 
-static void update_clock_card(uint64_t x, uint64_t y) {
-    uint32_t card_bg = fb_pack_rgb(0x1E, 0x29, 0x3B);
-    uint32_t fg      = fb_pack_rgb(0xF8, 0xFA, 0xFC);
-    uint32_t muted   = fb_pack_rgb(0x9C, 0xA3, 0xAF);
+static void handle_mouse_event(const struct mouse_event *ev) {
+    g_ui.last_dx = ev->dx;
+    g_ui.last_dy = ev->dy;
 
-    uint64_t ms    = pit_uptime_ms();
-    uint64_t ticks = pit_ticks();
-    uint64_t secs  = ms / 1000ULL;
-    uint64_t rem   = ms % 1000ULL;
-    uint64_t mins  = secs / 60ULL;
-    uint64_t hrs   = mins / 60ULL;
+    bool layout_changed = false;
+    cursor_hide();
 
-    char line[64];
-    ksnprintf(line, sizeof(line),
-              "Uptime   : %02lu:%02lu:%02lu.%03lu  (%lu ms)          ",
-              hrs, mins % 60ULL, secs % 60ULL, rem, ms);
-    fb_draw_string(x + 20, y + 44, line, fg, card_bg);
+    if (ev->changed) {
+        char msg[128];
+        ksnprintf(msg, sizeof(msg),
+                  "[MOUSE] pos=(%d,%d) delta=(%d,%d) buttons=0x%02x changed=0x%02x\n",
+                  ev->x, ev->y, ev->dx, ev->dy, ev->buttons, ev->changed);
+        serial_puts(msg);
 
-    ksnprintf(line, sizeof(line),
-              "PIT Ticks: %lu                              ", ticks);
-    fb_draw_string(x + 20, y + 66, line, fg, card_bg);
+        if ((ev->changed & MOUSE_BTN_LEFT) && (ev->buttons & MOUSE_BTN_LEFT)) {
+            g_ui.clicks_l++;
+            if (point_in_rect(ev->x, ev->y, g_ui.toggle_btn)) {
+                kbd_toggle_layout();
+                layout_changed = true;
+            } else if (point_in_rect(ev->x, ev->y, g_ui.target_btn)) {
+                g_ui.target_hits++;
+            } else if (point_in_rect(ev->x, ev->y, g_ui.pad_rect)) {
+                fb_fill_rect((uint64_t)ev->x - 3, (uint64_t)ev->y - 3, 7, 7, g_ui.c.bar_accent);
+            }
+        }
+        if ((ev->changed & MOUSE_BTN_MIDDLE) && (ev->buttons & MOUSE_BTN_MIDDLE)) {
+            g_ui.clicks_m++;
+            if (point_in_rect(ev->x, ev->y, g_ui.pad_rect)) {
+                fb_fill_rect((uint64_t)ev->x - 3, (uint64_t)ev->y - 3, 7, 7, g_ui.c.ok);
+            }
+        }
+        if ((ev->changed & MOUSE_BTN_RIGHT) && (ev->buttons & MOUSE_BTN_RIGHT)) {
+            g_ui.clicks_r++;
+            if (point_in_rect(ev->x, ev->y, g_ui.pad_rect)) {
+                fb_fill_rect((uint64_t)ev->x - 3, (uint64_t)ev->y - 3, 7, 7, g_ui.c.red);
+            }
+        }
+    } else if (ev->dx != 0 || ev->dy != 0) {
+        char msg[96];
+        ksnprintf(msg, sizeof(msg),
+                  "[MOUSE] move pos=(%d,%d) delta=(%d,%d)\n",
+                  ev->x, ev->y, ev->dx, ev->dy);
+        serial_puts(msg);
+    }
 
-    ksnprintf(line, sizeof(line),
-              "Spurious : IRQ7=%lu   IRQ15=%lu              ",
-              pic_spurious_irq7_count(), pic_spurious_irq15_count());
-    fb_draw_string(x + 20, y + 88, line, muted, card_bg);
+    if (layout_changed) {
+        draw_header();
+        draw_typed_card();
+    }
+    draw_mouse_stats();
+    g_cursor_x = ev->x;
+    g_cursor_y = ev->y;
+    cursor_show();
 }
 
 void kmain(void) {
@@ -155,66 +652,16 @@ void kmain(void) {
     struct limine_framebuffer *fb = framebuffer_request.response->framebuffers[0];
     fb_init(fb);
 
-    uint32_t bg = fb_pack_rgb(0x11, 0x18, 0x27);     /* Flat dark slate */
-    uint32_t fg = fb_pack_rgb(0xE5, 0xE7, 0xEB);     /* Soft white */
-    uint32_t accent = fb_pack_rgb(0x38, 0xBD, 0xF8); /* Cyan-blue highlight */
-    uint32_t ok_col = fb_pack_rgb(0x4A, 0xDE, 0x80); /* Clean green */
-    uint32_t muted = fb_pack_rgb(0x9C, 0xA3, 0xAF);  /* Muted gray */
-
-    fb_clear(bg);
-    draw_header();
-    console_init(24, 68, fg, bg);
-
-    console_set_color(accent, bg);
-    kprintf("BrunOS 64 Operating System\n");
-    console_set_color(muted, bg);
-    kprintf("------------------------------------------------------------------------\n\n");
-
-    console_set_color(fg, bg);
-    kprintf("Architecture : x86_64 Long Mode (freestanding C, higher-half kernel)\n");
-
-    if (bootloader_info_request.response != NULL) {
-        kprintf("Bootloader   : %s %s (protocol base rev %lu)\n",
-                bootloader_info_request.response->name,
-                bootloader_info_request.response->version,
-                LIMINE_LOADED_BASE_REVISION_VALID(limine_base_revision)
-                    ? LIMINE_LOADED_BASE_REVISION(limine_base_revision)
-                    : 0UL);
-    } else {
-        kprintf("Bootloader   : (info unavailable)\n");
+    if (hhdm_request.response == NULL || memmap_request.response == NULL ||
+        exec_addr_request.response == NULL) {
+        serial_puts("[FATAL] Missing HHDM, memmap, or executable address response.\n");
+        halt_forever();
     }
 
     kprintf("Framebuffer  : %lux%lux%u, pitch %lu bytes, addr %p\n",
             fb_width(), fb_height(), (unsigned)fb_bpp(), fb_pitch(), fb_address());
-    kprintf("Pixel format : R(%u@%u) G(%u@%u) B(%u@%u)\n",
-            (unsigned)fb_red_size(), (unsigned)fb_red_shift(),
-            (unsigned)fb_green_size(), (unsigned)fb_green_shift(),
-            (unsigned)fb_blue_size(), (unsigned)fb_blue_shift());
+    kprintf("HHDM offset  : 0x%016lx\n", hhdm_request.response->offset);
 
-    if (hhdm_request.response != NULL) {
-        kprintf("HHDM offset  : 0x%016lx\n", hhdm_request.response->offset);
-    }
-
-    if (memmap_request.response != NULL) {
-        uint64_t usable_bytes = 0;
-        for (uint64_t i = 0; i < memmap_request.response->entry_count; i++) {
-            struct limine_memmap_entry *entry = memmap_request.response->entries[i];
-            if (entry->type == LIMINE_MEMMAP_USABLE) {
-                usable_bytes += entry->length;
-            }
-        }
-        kprintf("Memory map   : %lu entries, %lu KiB (%lu MiB) usable RAM\n",
-                memmap_request.response->entry_count,
-                usable_bytes / 1024UL,
-                usable_bytes / (1024UL * 1024UL));
-    }
-
-    kprintf("\n");
-    console_set_color(muted, bg);
-    kprintf("Glyph check  : ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz\n");
-    kprintf("Symbols      : 0123456789 !\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~\n\n");
-
-    console_set_color(ok_col, bg);
     gdt_init();
     kprintf("[OK] GDT + TSS loaded (kernel/user descriptors + IST1 for #DF)\n");
     idt_init();
@@ -224,12 +671,6 @@ void kmain(void) {
     pit_init(1000);
     kprintf("[OK] PIT initialized at %u Hz (1 ms tick, divisor %u)\n",
             pit_frequency(), pit_divisor());
-
-    if (hhdm_request.response == NULL || memmap_request.response == NULL ||
-        exec_addr_request.response == NULL) {
-        serial_puts("[FATAL] Missing HHDM, memmap, or executable address response.\n");
-        halt_forever();
-    }
 
     pmm_init(memmap_request.response, hhdm_request.response->offset);
     kprintf("[OK] PMM ready: %lu usable pages (%lu MiB), %lu free, bitmap %lu KiB\n",
@@ -249,36 +690,47 @@ void kmain(void) {
 
     mm_run_stress_tests();
 
+    ps2_init((int32_t)fb_width(), (int32_t)fb_height());
+    kprintf("[OK] PS/2 initialized: keyboard=%s (default), mouse=%s (IRQ1 + IRQ12)\n",
+            kbd_layout_name(kbd_get_layout()),
+            ps2_mouse_present() ? "present" : "missing");
+
     __asm__ volatile("sti");
     pit_sleep_ms(50);
     kprintf("[OK] Timer verified: uptime %lu ms, ticks %lu\n",
             pit_uptime_ms(), pit_ticks());
-    kprintf("[OK] Milestone 4 complete: PMM, paging (W^X), heap, stress tests passed.\n");
+    kprintf("[OK] Milestone 5 complete: PS/2 keyboard (ABNT2/US) and mouse ready.\n");
 
-    const uint64_t card_x = 24;
-    const uint64_t card_y = 560;
-    const uint64_t card_w = 540;
-    const uint64_t card_h = 116;
-    draw_clock_card_frame(card_x, card_y, card_w, card_h);
-    update_clock_card(card_x, card_y);
+    ui_init_layout();
+    draw_full_dashboard();
+    cursor_move(mouse_x(), mouse_y());
 
-    uint64_t last_ui_ms = pit_uptime_ms();
-    uint64_t last_log_ms = last_ui_ms;
+    uint64_t last_status_ms = pit_uptime_ms();
     for (;;) {
-        __asm__ volatile("hlt");
-        uint64_t now = pit_uptime_ms();
-        if (now - last_ui_ms >= 25) {
-            update_clock_card(card_x, card_y);
-            last_ui_ms = now;
+        bool did_work = false;
+
+        struct key_event kev;
+        while (kbd_pop_event(&kev)) {
+            handle_key_event(&kev);
+            did_work = true;
         }
-        if (now - last_log_ms >= 5000) {
-            char msg[128];
-            ksnprintf(msg, sizeof(msg),
-                      "[CLOCK] uptime=%lu ms ticks=%lu spurious7=%lu spurious15=%lu\n",
-                      now, pit_ticks(),
-                      pic_spurious_irq7_count(), pic_spurious_irq15_count());
-            serial_puts(msg);
-            last_log_ms = now;
+
+        struct mouse_event mev;
+        while (mouse_pop_event(&mev)) {
+            handle_mouse_event(&mev);
+            did_work = true;
+        }
+
+        uint64_t now = pit_uptime_ms();
+        if (now - last_status_ms >= 100) {
+            cursor_hide();
+            draw_status_bar();
+            cursor_show();
+            last_status_ms = now;
+        }
+
+        if (!did_work) {
+            __asm__ volatile("hlt");
         }
     }
 }

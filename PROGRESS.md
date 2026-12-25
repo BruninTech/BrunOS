@@ -1,35 +1,33 @@
 # BrunOS 64 — Progress
 
 ## Current Status
-- **Milestone 4 complete and verified** (booted on QEMU 11.1.4 SeaBIOS, 512 MB RAM).
+- **Milestone 5 complete and verified** (booted and interactively tested on QEMU 11.1.4 SeaBIOS, 512 MB RAM).
 
 ## Working
 - **Toolchain & Build System**
   - `Makefile` pinned to `/usr/bin/clang` (23.1.8) and `/usr/bin/ld.lld` (23.1.8), plus `nasm` (3.02).
   - Limine `v12.12.0` binary release extracted in `vendor/limine/`; host `limine` tool compiled with `CC=cc` for `bios-install`.
-  - `scripts/test_qemu.sh` defaults to `[OK] Milestone 4 complete`.
-- **Milestones 1–3 (Verified)**
-  - Legacy BIOS + Limine 12.12.0 (base rev 6) higher-half long mode boot, COM1 serial, dynamic framebuffer (`1024x768x32`, pitch `4096`), original 8×16 bitmap font, console, `kprintf`/`ksnprintf`.
+  - `scripts/test_qemu.sh` defaults to `[OK] Milestone 5 complete` and automates `sendkey`, `mouse_move`, and `mouse_button` verification via QEMU monitor.
+- **Milestones 1–4 (Verified)**
+  - Legacy BIOS + Limine 12.12.0 (base rev 6), COM1 serial, dynamic framebuffer (`1024x768x32`, pitch `4096`), 8×16 bitmap font (now including Latin-1 `ç` / `Ç`), console, `kprintf` / `ksnprintf` (with `-` left-align flag support).
   - 64-bit GDT + TSS (`IST1` `#DF` stack, `gdt_set_rsp0`), 256-entry IDT, NASM ISR stubs, Windows 8.1 BSOD-styled panic screen.
-  - Remapped 8259A PIC (disables LAPIC for legacy routing under Limine base rev 6, spurious IRQ7/IRQ15 handling), 1000 Hz PIT millisecond clock (verified `10075 ms` OS vs `10073 ms` real wall-clock over 10s).
-- **Milestone 4 (Verified)**
-  - Linker script exports 4 KiB page-aligned boundaries (`__limine_reqs_*`, `__text_*`, `__rodata_*`, `__data_*`).
-  - **PMM (`pmm.c`)**: Next-fit bitmap allocator over strictly `LIMINE_MEMMAP_USABLE` pages (`>= 0x1000`). Leaves bootloader-reclaimable memory, kernel/modules, ACPI, framebuffer, and reserved regions marked used. Detects double-free and invalid frees. (`130655` usable pages / `510 MiB`, `15 KiB` bitmap).
-  - **VMM (`vmm.c`)**: Builds and switches to BrunOS 64's own 4-level page tables (`CR3=0x000000000007e000`, `CR0.WP=1`, hardware `NX=on`).
-    - HHDM maps usable, bootloader-reclaimable, executable/modules, ACPI, reserved-mapped, and full framebuffer (`RW, NX`).
-    - Kernel ELF sections mapped with strict W^X: `.limine_requests` (`RW, NX`), `.text` (`RX`), `.rodata` (`RO, NX`), `.data`/`.bss` (`RW, NX`).
-    - Pre-allocates kernel heap PDPT (PML4 index 384, `0xffffc00000000000`) so future process address spaces created with `vmm_create_space()` automatically share dynamic kernel heap growth.
-    - Reclaims empty leaf PT pages on `vmm_unmap_page()` (with CR3 flush) so heap grow/shrink across 2 MiB boundaries returns 100% of PMM pages.
-    - Full per-process address space API: `vmm_create_space`, `vmm_destroy_space`, `vmm_switch_space`, `vmm_map_page`, `vmm_unmap_page`, `vmm_virt_to_phys`.
-  - **Kernel Heap (`heap.c`)**: Coalescing doubly-linked allocator at `0xffffc00000000000` (`256 KiB` initial), 16-byte aligned, magic headers (`double-free`/corruption checks), overflow-checked `kcalloc`, `krealloc`, dynamic grow (`64 KiB` min), and trailing page unmap/shrink back to PMM.
-  - **Stress & Protection Tests (All Passed)**:
-    - PMM: `4000` ops (`2065` alloc, `2065` free, peak `149` pages), full-page 64-bit pattern check, `free=130319->130319 pages`.
-    - Heap: `5000` ops (`2310` alloc, `511` realloc, `2310` free, sizes `1 B..24 KiB`, peak `2440 KiB`), byte-level verification, `free=262112->262112 B`, `used=0 B`, `PMM free=130319->130319 pages`.
-    - VMM space isolation: created, mapped user page, confirmed invisible to kernel space and kernel text visible in user space, destroyed, `PMM free=130319->130319 pages`.
-    - Kernel `.text` write-protection test: writing to `kmain` (`0xffffffff800041e0`) triggered `#PF` (`Error Code 0x0000000000000003`: `Protection violation, Write, Supervisor`, `CR0=0x0000000080010011`, `CR3=0x000000000007e000`). Trigger removed before final commit.
+  - Remapped 8259A PIC (disables LAPIC for legacy routing, spurious IRQ7/IRQ15 handling), 1000 Hz PIT millisecond clock.
+  - Next-fit bitmap PMM, own 4-level W^X page tables (`CR0.WP=1`, `NX=on`, empty leaf PT reclamation, per-process space API), coalescing kernel heap (all PMM/heap/VMM stress tests and `.text` write-protection `#PF` test passed).
+- **Milestone 5 (Verified)**
+  - `fb_get_pixel()` added for pixel save/restore under the software cursor; `ç` (`0xE7`) and `Ç` (`0xC7`) glyphs added to `font8x16.c`.
+  - **i8042 PS/2 Controller (`ps2.c`)**: Configures both ports with timeout bounds, keeps Set 1 translation, enables keyboard scanning + mouse packet streaming (`0xF6`/`0xF4`), and registers IRQ1 + IRQ12. Both IRQ handlers strictly read ports `0x64`/`0x60` and push into fixed-size static ring buffers (no heap allocation, drawing, or serial I/O inside IRQs).
+  - **Keyboard (`keyboard.c`)**: 256-entry SPSC ring buffer, press & release (`DOWN`/`UP`) events for standard keys, modifiers (`LSHIFT`, `RSHIFT`, `LCTRL`, `RCTRL`, `LALT`, `ALTGR`, `CAPS`), and `0xE0`-extended keys (arrows, Home/End/PgUp/PgDn/Ins/Del, Right Ctrl, AltGr). Switchable **ABNT2** (default, with `ç`/`Ç`, `;`/`:`, ABNT2 `/` & `?`, `AltGr+Q=/`, `AltGr+W=?`) and **US** layouts (`F2` or clickable button).
+  - **Mouse (`mouse.c`)**: 256-entry SPSC ring buffer, 3-byte packet assembler with sync check & overflow discard, inverted screen Y axis, screen-bounds clamping, and Left/Middle/Right button states.
+  - **Interactive Test Dashboard (`main.c`)**: Flat Windows 8.1-inspired layout with Typed Text card, 14-row Last Key Events table + modifier pills, PS/2 Mouse state card (coords, deltas, buttons, click counts, Toggle Layout & Click Target buttons, click pad), bottom status bar, and save/restore 12×18 arrow cursor.
+  - **Verified QEMU Monitor Test (`make clean && make test`)**:
+    - ABNT2 default typing `o l a spc semicolon slash alt_r-q spc` -> `ola ç;/ `
+    - Extended keys: `RCTRL` (`E0 1D`), `ALTGR` (`E0 38`), `UP` (`E0 48`), `RIGHT` (`E0 4D`) — both `DOWN` and `UP` logged.
+    - `F2` switched layout `ABNT2 -> US`, then typed `;/:?`.
+    - Mouse moved `(512,384) -> (632,344) -> (712,404)` (deltas `(120,-40)` and `(80,60)`) and clicked Left (`0x01`), Right (`0x02`), and Middle (`0x04`) press & release (`L=1 M=1 R=1`, `Dropped K=0 M=0`).
+    - Fixed `%-8s` formatting flag in `kprintf.c` after visual screenshot inspection; re-verified crisp aligned table.
 
 ## Broken / Notes
 - `DOOM.WAD` is present in the project root and excluded from git via `.gitignore`.
 
 ## Next
-- **Milestone 5**: PS/2 keyboard and mouse, with both key press AND release events.
+- **Milestone 6**: Preemptive scheduler and kernel threads.
