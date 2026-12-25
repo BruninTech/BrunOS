@@ -11,6 +11,10 @@
 #include "drivers/pit.h"
 #include "drivers/serial.h"
 #include "lib/kprintf.h"
+#include "mm/heap.h"
+#include "mm/mm_test.h"
+#include "mm/pmm.h"
+#include "mm/vmm.h"
 
 /* Limine base revision and requests (delimited by start/end markers). */
 __attribute__((used, section(".limine_requests_start")))
@@ -47,6 +51,13 @@ static volatile struct limine_memmap_request memmap_request = {
     .response = NULL
 };
 
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_executable_address_request exec_addr_request = {
+    .id = LIMINE_EXECUTABLE_ADDRESS_REQUEST_ID,
+    .revision = 0,
+    .response = NULL
+};
+
 __attribute__((used, section(".limine_requests_end")))
 static volatile uint64_t limine_requests_end_marker[] = LIMINE_REQUESTS_END_MARKER;
 
@@ -79,7 +90,7 @@ static void draw_header(void) {
 
     fb_draw_string(58, 16, "BrunOS 64", white, bar_bg);
     if (w > 220) {
-        fb_draw_string(w - 112, 16, "Milestone 3", tile_br, bar_bg);
+        fb_draw_string(w - 112, 16, "Milestone 4", tile_br, bar_bg);
     }
 }
 
@@ -214,14 +225,38 @@ void kmain(void) {
     kprintf("[OK] PIT initialized at %u Hz (1 ms tick, divisor %u)\n",
             pit_frequency(), pit_divisor());
 
+    if (hhdm_request.response == NULL || memmap_request.response == NULL ||
+        exec_addr_request.response == NULL) {
+        serial_puts("[FATAL] Missing HHDM, memmap, or executable address response.\n");
+        halt_forever();
+    }
+
+    pmm_init(memmap_request.response, hhdm_request.response->offset);
+    kprintf("[OK] PMM ready: %lu usable pages (%lu MiB), %lu free, bitmap %lu KiB\n",
+            pmm_total_usable_pages(),
+            (pmm_total_usable_pages() * PAGE_SIZE) / (1024ULL * 1024ULL),
+            pmm_free_page_count(),
+            pmm_bitmap_bytes() / 1024ULL);
+
+    vmm_init(memmap_request.response, exec_addr_request.response, fb,
+             hhdm_request.response->offset);
+    kprintf("[OK] VMM active: own CR3=0x%016lx, kernel W^X, NX=%s\n",
+            vmm_cr3(), vmm_nx_enabled() ? "on" : "off");
+
+    heap_init(256u * 1024u);
+    kprintf("[OK] Heap ready at 0x%016lx (%lu KiB initial, %lu B free)\n",
+            KHEAP_BASE, (uint64_t)(heap_total_bytes() / 1024u), (uint64_t)heap_free_bytes());
+
+    mm_run_stress_tests();
+
     __asm__ volatile("sti");
-    pit_sleep_ms(100);
-    kprintf("[OK] Timer verified: 100 ms sleep elapsed (uptime %lu ms, ticks %lu)\n",
+    pit_sleep_ms(50);
+    kprintf("[OK] Timer verified: uptime %lu ms, ticks %lu\n",
             pit_uptime_ms(), pit_ticks());
-    kprintf("[OK] Milestone 3 complete: PIC remapped, PIT 1000 Hz, millisecond clock.\n");
+    kprintf("[OK] Milestone 4 complete: PMM, paging (W^X), heap, stress tests passed.\n");
 
     const uint64_t card_x = 24;
-    const uint64_t card_y = 440;
+    const uint64_t card_y = 560;
     const uint64_t card_w = 540;
     const uint64_t card_h = 116;
     draw_clock_card_frame(card_x, card_y, card_w, card_h);
