@@ -1,0 +1,16 @@
+# Local game data (never commit)
+DOOM.WAD
+*.wad
+*.WAD
+
+# Build outputs and artifacts
+build/
+serial.log
+*.log
+*.iso
+*.ppm
+*.png
+
+# Limine host-compiled binary and Windows helper
+vendor/limine/limine
+vendor/limine/limine-tool-windows-x86/
