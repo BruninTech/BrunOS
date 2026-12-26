@@ -9,7 +9,8 @@ AUDIO_DISK="build/test-audio-disk.img"
 ASSET_DIR="build/test_audio_assets"
 MIX_WAV="build/test_mix.wav"
 MD_WAV="build/test_music_doom.wav"
-ARTIFACT_DIR="/home/brunintech/.gemini/antigravity/brain/938495b8-571b-4960-b30b-3f5abbe5c260"
+ARTIFACT_DIR="${ARTIFACT_DIR:-build/artifacts}"
+mkdir -p "$ARTIFACT_DIR"
 
 if [[ ! -f "$GUI_ISO" || ! -f "$SHELL_ISO" ]]; then
     echo "ERROR: Missing ISO(s). Run 'make' first." >&2

@@ -7,7 +7,8 @@ MON_SOCK="/tmp/brunos-mon.sock"
 NOWALL_DISK="build/test-nowall.img"
 WALL_DISK="build/test-wall-disk.img"
 TMP_DIR="build/test_wall_assets"
-ARTIFACT_DIR="/home/brunintech/.gemini/antigravity/brain/938495b8-571b-4960-b30b-3f5abbe5c260"
+ARTIFACT_DIR="${ARTIFACT_DIR:-build/artifacts}"
+mkdir -p "$ARTIFACT_DIR"
 
 if [[ ! -f "$ISO" ]]; then
     echo "ERROR: $ISO not found. Run 'make' first." >&2

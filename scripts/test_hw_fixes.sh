@@ -8,7 +8,8 @@ set -euo pipefail
 # 4. Boot GUI -> right-click desktop -> click "Input Diagnostics" -> capture screenshot
 
 ISO="${1:-build/brunos64.iso}"
-ARTIFACT_DIR="${ARTIFACT_DIR:-/home/brunintech/.gemini/antigravity/brain/938495b8-571b-4960-b30b-3f5abbe5c260}"
+ARTIFACT_DIR="${ARTIFACT_DIR:-build/artifacts}"
+mkdir -p "$ARTIFACT_DIR"
 QEMU_ACCEL="${QEMU_ACCEL:--accel kvm -cpu host}"
 if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
     QEMU_ACCEL="-accel tcg"

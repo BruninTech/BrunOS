@@ -1,0 +1,107 @@
+# BrunOS
+
+**BrunOS** is a hobby x86_64 operating system written from scratch in freestanding C and NASM assembly, booting via Legacy BIOS with the [Limine](https://github.com/Limine-Bootloader/Limine) bootloader.
+
+It features a double-buffered desktop compositor inspired by Windows 8.1, Ring 3 userspace apps, a custom shell (`brunsh`), persistent FAT32 storage, an AC97 audio mixer, an xHCI USB stack (with hubs, HID keyboards/mice, hotplug, and USB mass storage), and a native port of DOOM.
+
+## Screenshots
+
+| Desktop | Terminal & `fetch` |
+| :---: | :---: |
+| ![BrunOS Desktop](docs/screenshots/desktop.png) | ![BrunOS Terminal fetch](docs/screenshots/terminal_fetch.png) |
+| **DOOM (2x scale window)** | **Music Player (AC97 audio)** |
+| ![DOOM on BrunOS](docs/screenshots/doom.png) | ![BrunOS Music Player](docs/screenshots/music_player.png) |
+
+## Features
+
+- **Kernel & Boot:** 64-bit long mode via Legacy BIOS + Limine 12.12.0, COM1 serial logging, dynamic framebuffer resolution/pitch detection, GDT + TSS (with IST1 for `#DF`), IDT, 32 exception handlers with a readable panic screen, remapped 8259A PIC (spurious IRQ7/15 handled), 1000 Hz PIT clock, and CMOS RTC with configurable timezone (default UTC-3) and UTC/local-time mode.
+- **Memory & Scheduling:** Bitmap physical memory manager (supports >4 GiB RAM), own 4-level W^X page tables (`CR0.WP=1`, `NX=on`, PAT write-combining framebuffer), coalescing kernel heap, preemptive round-robin scheduler (10 ms slice) with guarded kernel stacks, and full FPU/SSE `fxsave`/`fxrstor` context switching.
+- **Userspace:** Ring 3 execution via `SYSCALL`/`SYSRET` (per-process address spaces, strict user pointer validation, crash isolation), ELF64 loader, pipes/mini-PTY, and a freestanding `libc` supporting `stdio`, `stdlib`, `string`, `math`, and window/audio syscalls.
+- **Filesystems & Storage:** Unified VFS combining a read-only USTAR `initrd` (`/initrd`), writable RAMFS (`/`), and persistent FAT32 with Long File Names (`/disk`) over ATA/IDE PIO and USB Mass Storage. Write safety locks RW access strictly to volumes labeled `BRUNOS64`.
+- **Shell (`brunsh`):** Runs in Ring 3 both in text mode and inside the GUI Terminal, with `help`, `ls`, `cd`, `pwd`, `cat`, `echo`, `mkdir`, `rm`, `cp`, `mv`, `clear`, `mem`, `fetch` (fastfetch-style with real detected info), `desktop`, `exit`, `reboot`, line editing, command history, tab completion, `Ctrl+C`, and ABNT2 accent support.
+- **GUI & Apps:** Double-buffered dirty-rect compositor with a crisp 12×19 arrow cursor, draggable/minimizable/closable windows, taskbar with live clock and layout indicator, Start menu, context menu, and force-close for unresponsive apps. Includes:
+  - **Terminal** (runs `brunsh` over pipes with 200-line scrollback)
+  - **File Manager** (browse, create, rename, delete, open files)
+  - **Text Editor** (open, save, unsaved-changes prompt, blinking cursor with arrow & click navigation)
+  - **Music Player** (WAV and MP3 via `minimp3`, seek, playlist, volume, plays while minimized)
+  - **DOOM Launcher & DOOM** (1x/2x/3x scale windows, full press/release controls, 35 tics/s, SFX, persistent saves/config)
+  - **Wallpaper Settings** (solid colors + PNG/JPEG/BMP scaling & caching via `stb_image`)
+  - **Time & Clock Settings**, **Hardware Info**, **Input Diagnostics**, and **About BrunOS**
+- **Audio:** AC97 driver with a multi-client kernel mixer and userspace audio API.
+- **Input & USB:** Brazilian ABNT2 (default, with dead keys & accents) and US (`F2` toggle) keyboard layouts; hardened PS/2 touchpad driver with AUX-only reset (`0xD4 0xFF`), Synaptics/Elantech/ALPS vendor detection, and broken-packet quarantine; xHCI USB stack with BIOS handoff, Intel port routing, external hubs, multi-device HID keyboards/mice with hotplug, and USB Mass Storage (BOT/SCSI).
+
+## Dependencies (Fedora)
+
+Install all required build, disk-image, and testing packages in one command:
+
+```bash
+sudo dnf install clang lld nasm xorriso mtools dosfstools parted util-linux qemu-system-x86 socat python3 python3-pillow git make
+```
+
+## Building & Running in QEMU
+
+### Supply your own `DOOM.WAD`
+
+`DOOM.WAD` is **not** included in this repository. Before building the ISO, place your own `DOOM.WAD` (for example, the shareware `DOOM1.WAD` renamed to `DOOM.WAD`, or a registered copy) in the project root.
+
+### Common targets
+
+```bash
+make                        # Build bootable ISO (build/brunos64.iso)
+make run                    # Boot in QEMU (KVM auto-detected, falls back to TCG)
+make debug                  # Boot in QEMU paused with GDB stub (-s -S)
+make test                   # Run the full 13-suite automated test harness
+make add-music SONGS="path/to/song_or_folder"  # Copy songs to /disk/Music safely
+make grow-disk SIZE=2G      # Grow brunos64-disk.img (backs up old image first)
+make clean                  # Remove build/ artifacts and logs
+```
+
+`make run` creates `brunos64-disk.img` only if it does not already exist and never overwrites it. If a `wall.png` file is placed in the project root, it is copied into `/disk/Pictures/wall.png` without overwriting existing files (not required to build).
+
+## Booting on a Real PC from USB
+
+BrunOS boots on real Legacy BIOS/CSM PCs from a dual-partition USB stick:
+- **P1 (`BRUNOS_SYS`, FAT32, active):** Limine bootloader, kernel, and `initrd`
+- **P2 (`BRUNOS64`, FAT32):** Persistent `/disk` storage
+
+> **WARNING: `sudo make usb DEVICE=/dev/sdX` completely erases the target drive!**
+> Double-check the device path (e.g. with `lsblk`) before confirming. The script only accepts removable USB drives, prints the model and size, and requires typing `YES` before partitioning.
+
+```bash
+# First-time setup (ERASES /dev/sdX!)
+sudo make usb DEVICE=/dev/sdX
+
+# Build a dual-partition raw USB image without touching a physical drive
+make usb
+
+# Update only the OS/bootloader later (keeps all P2 data intact!)
+sudo make usb-update DEVICE=/dev/sdX
+```
+
+**Disk write safety:** BrunOS never writes to disks that do not carry the `BRUNOS64` FAT32 volume label. If no `BRUNOS64` volume is found, it runs cleanly in RAM-only mode. Boot **Safe Mode** from the Limine menu to skip disk, audio, and USB takeover (keeping BIOS legacy USB keyboard emulation active).
+
+## Real Hardware Limits
+
+- **Boot mode:** Legacy BIOS / CSM only (no UEFI boot yet).
+- **USB:** xHCI only (tested on real Intel Haswell-ULT `8086:9C31` hardware with BIOS handoff and Intel port routing). EHCI, UHCI, and OHCI controllers are not implemented.
+- **Storage:** ATA/IDE PIO and USB Mass Storage (no AHCI/SATA or NVMe yet).
+- **Audio:** AC97 (QEMU); Intel HD Audio is not implemented yet.
+- **Graphics:** Linear framebuffer only (no GPU acceleration).
+- **Multicore:** Detects real logical CPU count via CPUID, but scheduling runs on a single core.
+- **Networking:** No Ethernet or Wi-Fi stack yet.
+- **Touchpads:** Hardened against broken/6-byte vendor packets; some laptops may still emit proprietary modes requiring vendor-specific absolute decoders. Use **Input Diagnostics** (boot entry or desktop right-click menu) to inspect raw PS/2 bytes.
+
+## License & Third-Party Software
+
+BrunOS is licensed under the **GNU General Public License v2.0** — see [LICENSE](LICENSE).
+
+| Component | Path | License |
+| --- | --- | --- |
+| **Limine** (bootloader) | `vendor/limine/` | BSD-2-Clause ([`LICENSE`](vendor/limine/LICENSE), [`3RDPARTY.md`](vendor/limine/3RDPARTY.md)) |
+| **doomgeneric** (DOOM engine) | `vendor/doomgeneric/` | GPL-2.0 ([`LICENSE`](vendor/doomgeneric/LICENSE)) |
+| **stb_image** (PNG/JPEG/BMP decoder) | `vendor/stb/stb_image.h` | MIT / Public Domain (Unlicense) |
+| **minimp3** (MP3 decoder) | `vendor/minimp3/minimp3.h` | CC0 1.0 Public Domain |
+
+## Credits
+
+BrunOS was vibecoded using **Claude Sonnet 5.6 (Medium strength)** to refine prompts and **Gemini 4 Neon (High)** inside **Google Antigravity** to do the coding.

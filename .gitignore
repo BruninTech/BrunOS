@@ -30,6 +30,7 @@ serial.log
 *.iso
 *.ppm
 *.png
+!docs/screenshots/*.png
 
 # Limine host-compiled binary and Windows helper
 vendor/limine/limine
