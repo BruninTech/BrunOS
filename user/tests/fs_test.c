@@ -99,7 +99,7 @@ static int test_initrd(void) {
     if ((r = unlink("/initrd/README.txt")) != -BRUNOS_EROFS) {
         return fail("unlink initrd", r, -BRUNOS_EROFS);
     }
-    if ((r = rename("/initrd/README.txt", "/initrd/README2.txt")) != -BRUNOS_EROFS) {
+    if ((r = sys_rename("/initrd/README.txt", "/initrd/README2.txt")) != -BRUNOS_EROFS) {
         return fail("rename initrd", r, -BRUNOS_EROFS);
     }
 
@@ -202,7 +202,7 @@ static int test_invalid_paths_and_fds(void) {
     }
     if ((r = unlink("/")) != -BRUNOS_EBUSY) return fail("unlink /", r, -BRUNOS_EBUSY);
     if ((r = unlink("/initrd")) != -BRUNOS_EBUSY) return fail("unlink /initrd", r, -BRUNOS_EBUSY);
-    if ((r = rename("/initrd/README.txt", "/tmp/x")) != -BRUNOS_EXDEV) {
+    if ((r = sys_rename("/initrd/README.txt", "/tmp/x")) != -BRUNOS_EXDEV) {
         return fail("rename cross-mount", r, -BRUNOS_EXDEV);
     }
     if ((r = read(99, buf, sizeof(buf))) != -BRUNOS_EBADF) return fail("read bad fd", r, -BRUNOS_EBADF);

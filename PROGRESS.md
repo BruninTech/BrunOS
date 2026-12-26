@@ -1,8 +1,8 @@
 # BrunOS 64 — Progress
 
 ## Current Status
-- **Milestone 11 complete and verified** (booted and tested under both KVM `-accel kvm -cpu host` and TCG `-accel tcg`, 512 MB RAM).
-- Boots straight into the **BrunOS 64 GUI desktop** by default (`mode=gui`) with desktop icons and Start Menu entries for **Terminal**, **File Manager**, **Text Editor**, and **About BrunOS**. `brunsh` is reachable via **Terminal**, **Start Menu → `Switch to brunsh`** (`Alt+F1`), or boot entry 2 (`mode=shell`). Self-tests + PS/2 input dashboard live under boot entry 3 (`mode=test`).
+- **All 12 milestones complete and verified!** (**Milestone 12: DOOM** booted, played, saved, loaded, and verified under KVM `-accel kvm -cpu host`, 512 MB RAM; full `make test` passed across all 4 suites.)
+- Boots straight into the **BrunOS 64 GUI desktop** by default (`mode=gui`) with desktop icons and Start Menu entries for **Terminal**, **File Manager**, **Text Editor**, **About BrunOS**, and **DOOM**. `brunsh` is reachable via **Terminal**, **Start Menu → `Switch to brunsh`** (`Alt+F1`), or boot entry 2 (`mode=shell`). Self-tests + PS/2 input dashboard live under boot entry 3 (`mode=test`).
 
 ## Working
 - **Toolchain & Build System**
@@ -11,7 +11,7 @@
     - `build/brunos64.iso` (default entry 1: `mode=gui`)
     - `build/brunos64-shell.iso` (entry 2: `mode=shell`)
     - `build/brunos64-test.iso` (entry 3: `mode=test`)
-  - `make test` runs all 3 suites: `test_qemu.sh` (`mode=test`), `test_brunsh.sh` (`mode=shell`), and `test_gui.sh` (`mode=gui`).
+  - `make test` runs all 4 suites: `test_qemu.sh` (`mode=test`), `test_brunsh.sh` (`mode=shell`), `test_gui.sh` (`mode=gui`), and `test_doom.sh` (`mode=gui`, DOOM).
 - **Milestones 1–9 (Verified)**
   - Legacy BIOS + Limine 12.12.0 (base rev 6), COM1 serial, dynamic framebuffer (`1024x768x32`), 8×16 font (ASCII + Latin-1 ABNT2 glyphs), `kprintf`/`ksnprintf`.
   - GDT + TSS (`IST1` for `#DF`), IDT, BSOD panic screen (`gui_force_unlock()` added so panic screens always render over GUI).
@@ -68,9 +68,30 @@
     - `mode=gui` passed under **TCG** (`409 ms` for 20 frames, `20.4 ms/frame`, `75,209,637 cycles/frame`, exact zero leaks: `wins=0 pmm=126257/126257 heap_used=5088/5088 heap_free=256000/256000 open_files=0`).
     - Verified `Text Editor` (`id=3`) closes cleanly after `Cancel → Save → X` (not force-closed), `File Manager` creates/renames/deletes and opens `/tmp/nota.txt` in `Text Editor` (`id=5`), and `gui_crash.elf` (`#DE`) + `gui_hung.elf` (force-close) clean up cleanly.
     - Screenshots visually inspected: `m11_desktop.png`, `m11_about.png`, `m11_terminal.png`, `m11_editor.png`, `m11_filemgr.png`, `m11_editor_reopened.png`.
+- **Milestone 12: DOOM (Verified under KVM)**
+  - **Research & Plan**: Researched `ozkl/doomgeneric` and documented the `DG_*` interface, libc requirements, WAD/RAMFS layout, scaling, input mapping, and pacing plan in `docs/DOOM.md` before writing port code.
+  - **Vendored Engine (`vendor/doomgeneric/`)**: Imported core `doomgeneric` sources (unused platform backends removed) with minimal `#ifdef __BRUNOS__` overrides in `m_config.c` (`configdir`/`savegamedir` → `/doom/`, and enabling `SaveDefaultCollection` so `default.cfg` & `doomgenericdoom.cfg` persist in RAMFS).
+  - **Minimal Kernel Prep (M10 Window API Unchanged)**:
+    - `kernel/src/proc/elf.c`: `USER_STACK_PAGES` `16u` → `64u` (256 KiB user stack).
+    - `kernel/src/proc/sched.c`: `USER_BRK_LIMIT` lowered to `0x0000500000000000ULL` (below `USER_WINBUF_BASE`).
+    - `kernel/src/gui/compositor.c`: Added 5th desktop icon (`DOOM`) and Start Menu item 4 (`DOOM` → `/initrd/bin/doom_launcher.elf`), shifting `Switch to brunsh` to 5 and `Reboot` to 6.
+  - **`user/libc` Expansion**:
+    - Chunked `read()`/`write()` in `<= 65536`-byte syscalls; buffered `FILE` pool (32 files, 4 KiB read buffer); full `vsnprintf`/`vfprintf`/`sscanf`/`fscanf`; `atexit`, `abort`, `qsort`, `bsearch`, `strtol`/`strtoul`/`strtod`, `strcasecmp`/`strncasecmp`/`strdup`/`strstr`/`strerror`; added `ctype.h`, `errno.h`, `fcntl.h`, `inttypes.h`, `limits.h`, `assert.h`, `math.h`, `strings.h`, `time.h`, `signal.h`, `sys/types.h`, `sys/stat.h` (2-arg `mkdir` macro avoiding conflict with 1-arg `unistd.h` `mkdir`).
+    - Standard C `rename()` now lives in `stdio.c` (returning `-1` with `errno`); updated `user/tests/fs_test.c` to call `sys_rename()` for raw negative error-code checks.
+  - **DOOM Port & Launcher (`user/apps/doom/`, `user/apps/doom_launcher/`)**:
+    - `doom.elf` (`DOOMGENERIC_RESX=320`, `DOOMGENERIC_RESY=200`, `XRGB8888`, no sound): implements all 6 `DG_*` functions, fast `1x`/`2x`/`3x` nearest-neighbor scaling (`320×200`, `640×400`, `960×600` — all fit on `1024×768`), press/release key mapping in separate `keymap.c` (avoiding `doomkeys.h` vs `brunos/input.h` macro collisions), `WIN_EV_FOCUS_OUT` synthetic release of held keys, `M_SaveDefaults()` + `win_destroy()` on `WIN_EV_CLOSE` and `atexit`, and 25 ms frame pacing matching DOOM's native 35 tics/s.
+    - `doom_launcher.elf`: checks `/initrd/DOOM.WAD`, scale selector (`1x`/`2x`/`3x`), controls help card, `Play DOOM` and `Quit` buttons.
+  - **Verification (`make test` — all 4 suites passed under KVM)**:
+    - `mode=test`, `mode=shell`, `mode=gui` (shifted Start Menu coords) all passed.
+    - `mode=gui` DOOM (`scripts/test_doom.sh`):
+      - **`3x` (`960×600`)**: `fps=33.5–33.7 tics=33.5–33.7 (68 frames, 68 tics / 2024 ms)`.
+      - **`2x` (`640×400`)**: **`fps=35.0 tics=35.0 (70 frames, 70 tics / 2000 ms)`** steady.
+      - Verified New Game (E1M1 Hangar), movement + pistol firing (`AMMO 50 → 48`), Save Game (`GAME SAVED.`, `/doom/doomsav0.dsg` 25,350 B), Load Game (restored `AMMO 48` mid–melt-wipe), config persistence (`/doom/default.cfg` 1,463 B, `/doom/doomgenericdoom.cfg` 2,948 B), focus-loss key release (`[DOOM] Focus lost: released 1 held key(s)`), clean close, and **exact zero leaks** after cleaning `/doom`: `wins=0 pmm=125433/125433 heap_used=5312/5312 heap_free=255712/255712 open_files=0`.
+      - Screenshots visually inspected: `m12_launcher.png`, `m12_scale3x.png`, `m12_title.png`, `m12_e1m1_start.png`, `m12_action.png`, `m12_saved.png`, `m12_loaded.png`, `m12_doom_files.png`.
 
 ## Broken / Notes
 - `DOOM.WAD` is present in the project root and excluded from git via `.gitignore`.
+- No sound/music backend yet (`FEATURE_SOUND` disabled).
 
 ## Next
-- **Milestone 12 (DOOM)**: Search the web for `doomgeneric` (`DG_*` API, libc needs, WAD loading), write findings and porting plan in `docs/DOOM.md` first, then port `doomgeneric` as a Ring 3 GUI app and build a `DOOM` launcher GUI app in the Start Menu.
+- All 12 planned milestones are complete! Optional future enhancements: AC97/SB16 audio driver for DOOM sound effects, AHCI/IDE disk persistence, or higher-resolution modes.

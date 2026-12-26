@@ -43,8 +43,33 @@ USER_CRT0_OBJ := build/obj/user/libc/crt0.asm.o
 USER_TEST_NAMES := hello float_a float_b crash_div0 crash_kmem bad_syscall argv_echo fd_leak_crash fs_test gui_crash gui_hung
 USER_TEST_ELFS := $(patsubst %,build/user/tests/%.elf,$(USER_TEST_NAMES))
 
-USER_APP_NAMES := brunsh spin gui_demo gui_paint terminal filemgr editor about
+USER_APP_NAMES := brunsh spin gui_demo gui_paint terminal filemgr editor about doom_launcher
 USER_APP_ELFS := $(patsubst %,build/user/apps/%.elf,$(USER_APP_NAMES))
+
+DOOM_SRC_NAMES := dummy am_map doomdef doomstat dstrings d_event d_items d_iwad d_loop d_main \
+                  d_mode d_net f_finale f_wipe g_game hu_lib hu_stuff info i_cdmus i_endoom \
+                  i_joystick i_scale i_sound i_system i_timer memio m_argv m_bbox m_cheat \
+                  m_config m_controls m_fixed m_menu m_misc m_random p_ceilng p_doors p_enemy \
+                  p_floor p_inter p_lights p_map p_maputl p_mobj p_plats p_pspr p_saveg p_setup \
+                  p_sight p_spec p_switch p_telept p_tick p_user r_bsp r_data r_draw r_main \
+                  r_plane r_segs r_sky r_things sha1 sounds statdump st_lib st_stuff s_sound \
+                  tables v_video wi_stuff w_checksum w_file w_main w_wad z_zone w_file_stdc \
+                  i_input i_video doomgeneric
+DOOM_OBJS := $(patsubst %,build/obj/doom/%.o,$(DOOM_SRC_NAMES))
+DOOM_PORT_OBJ := build/obj/user/apps/doom/doomgeneric_brunos.o
+DOOM_KEYMAP_OBJ := build/obj/user/apps/doom/keymap.o
+DOOM_ELF := build/user/apps/doom.elf
+
+DOOM_CFLAGS := --target=x86_64-elf -std=gnu11 -g -O2 \
+               -ffreestanding -fno-stack-protector -fno-stack-check -fno-lto -fno-PIC \
+               -m64 -march=x86-64 -msse -msse2 -mno-red-zone \
+               -Wall -Wno-unused -Wno-sign-compare -Wno-missing-braces -Wno-pointer-sign \
+               -Wno-char-subscripts -Wno-switch -Wno-format -Wno-format-security \
+               -Wno-implicit-fallthrough -Wno-cast-align -Wno-deprecated-declarations \
+               -Wno-tautological-compare -Wno-strict-aliasing -Wno-parentheses \
+               -Wno-incompatible-pointer-types-discards-qualifiers \
+               -D__BRUNOS__ -DDOOMGENERIC_RESX=320 -DDOOMGENERIC_RESY=200 \
+               -Iuser/libc/include -Ivendor/doomgeneric
 
 INITRD_STATIC_FILES := $(shell find initrd -type f | sort)
 
@@ -91,11 +116,27 @@ build/user/apps/%.elf: build/obj/user/apps/%.o $(USER_CRT0_OBJ) $(USER_LIBC_OBJS
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) $(USER_CRT0_OBJ) $< $(USER_LIBC_OBJS) -o $@
 
-$(INITRD_TAR): $(USER_TEST_ELFS) $(USER_APP_ELFS) $(INITRD_STATIC_FILES)
+build/obj/doom/%.o: vendor/doomgeneric/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(DOOM_CFLAGS) -c $< -o $@
+
+$(DOOM_PORT_OBJ): user/apps/doom/doomgeneric_brunos.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -DDOOMGENERIC_RESX=320 -DDOOMGENERIC_RESY=200 -Ivendor/doomgeneric -c $< -o $@
+
+$(DOOM_KEYMAP_OBJ): user/apps/doom/keymap.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(DOOM_ELF): $(DOOM_PORT_OBJ) $(DOOM_KEYMAP_OBJ) $(DOOM_OBJS) $(USER_CRT0_OBJ) $(USER_LIBC_OBJS) user/linker.ld
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) $(USER_CRT0_OBJ) $(DOOM_PORT_OBJ) $(DOOM_KEYMAP_OBJ) $(DOOM_OBJS) $(USER_LIBC_OBJS) -o $@
+
+$(INITRD_TAR): $(USER_TEST_ELFS) $(USER_APP_ELFS) $(DOOM_ELF) $(INITRD_STATIC_FILES)
 	rm -rf $(INITRD_ROOT)
 	mkdir -p $(INITRD_ROOT)/bin $(INITRD_ROOT)/tests
 	cp -r initrd/. $(INITRD_ROOT)/
-	cp $(USER_APP_ELFS) $(INITRD_ROOT)/bin/
+	cp $(USER_APP_ELFS) $(DOOM_ELF) $(INITRD_ROOT)/bin/
 	cp $(USER_TEST_ELFS) $(INITRD_ROOT)/tests/
 	tar --format=ustar -cf $(INITRD_TAR) -C $(INITRD_ROOT) .
 
@@ -164,6 +205,7 @@ test: $(ISO) $(SHELL_ISO) $(TEST_ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ISO=$(TEST_ISO) ./scripts/test_qemu.sh
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_brunsh.sh $(SHELL_ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_gui.sh $(ISO)
+	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_doom.sh $(ISO)
 
 clean:
 	rm -rf build serial.log /tmp/brunos-mon.sock

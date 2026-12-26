@@ -2,16 +2,52 @@
 
 #include "brunos/syscall.h"
 
+#define MAX_SYSCALL_IO 65536u
+
 int64_t open(const char *path, uint32_t flags) {
     return sys_open(path, flags);
 }
 
 int64_t read(int fd, void *buf, size_t len) {
-    return sys_read(fd, buf, len);
+    uint8_t *dst = (uint8_t *)buf;
+    size_t total = 0;
+    while (total < len) {
+        size_t chunk = len - total;
+        if (chunk > MAX_SYSCALL_IO) chunk = MAX_SYSCALL_IO;
+        int64_t n = sys_read(fd, dst + total, chunk);
+        if (n < 0) {
+            return (total > 0) ? (int64_t)total : n;
+        }
+        if (n == 0) {
+            break;
+        }
+        total += (size_t)n;
+        if ((size_t)n < chunk) {
+            break;
+        }
+    }
+    return (int64_t)total;
 }
 
 int64_t write(int fd, const void *buf, size_t len) {
-    return sys_write(fd, buf, len);
+    const uint8_t *src = (const uint8_t *)buf;
+    size_t total = 0;
+    while (total < len) {
+        size_t chunk = len - total;
+        if (chunk > MAX_SYSCALL_IO) chunk = MAX_SYSCALL_IO;
+        int64_t n = sys_write(fd, src + total, chunk);
+        if (n < 0) {
+            return (total > 0) ? (int64_t)total : n;
+        }
+        if (n == 0) {
+            break;
+        }
+        total += (size_t)n;
+        if ((size_t)n < chunk) {
+            break;
+        }
+    }
+    return (int64_t)total;
 }
 
 int64_t lseek(int fd, int64_t offset, int whence) {
@@ -36,10 +72,6 @@ int64_t mkdir(const char *path) {
 
 int64_t unlink(const char *path) {
     return sys_unlink(path);
-}
-
-int64_t rename(const char *old_path, const char *new_path) {
-    return sys_rename(old_path, new_path);
 }
 
 int64_t spawn(const char *path, const char *const *argv) {

@@ -21,7 +21,7 @@
 #define PF_W 0x2u
 #define PF_R 0x4u
 
-#define USER_STACK_PAGES 16u /* 64 KiB user stack */
+#define USER_STACK_PAGES 64u /* 256 KiB user stack */
 #define USER_STACK_TOP   0x00007FFFFFF00000ULL
 #define MAX_ELF_BYTES    (16u * 1024u * 1024u)
 #define MAX_ELF_ARGC     32

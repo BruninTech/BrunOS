@@ -15,7 +15,7 @@ int64_t stat(const char *path, struct vfs_stat *st);
 int64_t readdir(int fd, struct vfs_dirent *ent);
 int64_t mkdir(const char *path);
 int64_t unlink(const char *path);
-int64_t rename(const char *old_path, const char *new_path);
+/* Note: 2-arg rename(old, new) is also declared in stdio.h with identical ABI. */
 int64_t spawn(const char *path, const char *const *argv);
 int64_t spawn_stdio(const char *path, const char *const *argv, const int stdio_fds[3]);
 int64_t pipe(int fds[2], uint32_t flags);

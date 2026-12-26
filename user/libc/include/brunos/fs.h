@@ -24,9 +24,11 @@
 #define VFS_SEEK_CUR 1
 #define VFS_SEEK_END 2
 
-#define SEEK_SET VFS_SEEK_SET
-#define SEEK_CUR VFS_SEEK_CUR
-#define SEEK_END VFS_SEEK_END
+#ifndef SEEK_SET
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+#endif
 
 #define VFS_TYPE_FILE 1u
 #define VFS_TYPE_DIR  2u

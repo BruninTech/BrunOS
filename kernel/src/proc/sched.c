@@ -19,7 +19,7 @@
 #define KSTACK_SLOT_PAGES   (1u + KSTACK_PAGES) /* 1 unmapped guard page + 4 stack pages */
 #define KSTACK_SLOT_SIZE    ((uint64_t)KSTACK_SLOT_PAGES * PAGE_SIZE)
 #define EXIT_HIST_SIZE      64u
-#define USER_BRK_LIMIT      0x0000700000000000ULL
+#define USER_BRK_LIMIT      0x0000500000000000ULL
 
 struct thread {
     /* Must remain at offset 0 for 16-byte alignment required by fxsave/fxrstor. */

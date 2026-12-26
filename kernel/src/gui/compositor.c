@@ -35,9 +35,9 @@
 #define START_BTN_W       84
 #define START_MENU_W      220
 #define START_MENU_ITEM_H 36
-#define START_MENU_ITEMS  6
+#define START_MENU_ITEMS  7
 #define START_MENU_H      (START_MENU_ITEMS * START_MENU_ITEM_H + 12)
-#define DESKTOP_ICON_CNT  4
+#define DESKTOP_ICON_CNT  5
 #define DESKTOP_ICON_X    20
 #define DESKTOP_ICON_Y0   24
 #define DESKTOP_ICON_W    72
@@ -180,6 +180,7 @@ static const char *const g_menu_labels[START_MENU_ITEMS] = {
     "File Manager",
     "Text Editor",
     "About BrunOS",
+    "DOOM",
     "Switch to brunsh",
     "Reboot"
 };
@@ -188,14 +189,16 @@ static const char *const g_icon_labels[DESKTOP_ICON_CNT] = {
     "Terminal",
     "Files",
     "Editor",
-    "About"
+    "About",
+    "DOOM"
 };
 
 static const char *const g_app_paths[DESKTOP_ICON_CNT] = {
     "/initrd/bin/terminal.elf",
     "/initrd/bin/filemgr.elf",
     "/initrd/bin/editor.elf",
-    "/initrd/bin/about.elf"
+    "/initrd/bin/about.elf",
+    "/initrd/bin/doom_launcher.elf"
 };
 
 static inline uint64_t align_up_page(uint64_t v) {
@@ -494,12 +497,21 @@ static void bb_draw_desktop_icon(int idx, struct g_rect clip) {
         bb_fill_rect((struct g_rect){ ix + 8, iy + 13, 20, 2 }, 0x00475569u, clip);
         bb_fill_rect((struct g_rect){ ix + 8, iy + 19, 16, 2 }, 0x00475569u, clip);
         bb_fill_rect((struct g_rect){ ix + 8, iy + 25, 20, 2 }, 0x00475569u, clip);
-    } else {
+    } else if (idx == 3) {
         /* About icon: original 4-tile BrunOS logo */
         bb_fill_rect((struct g_rect){ ix + 2,  iy + 1,  15, 15 }, COL_TILE_1, clip);
         bb_fill_rect((struct g_rect){ ix + 19, iy + 1,  15, 15 }, COL_TILE_2, clip);
         bb_fill_rect((struct g_rect){ ix + 2,  iy + 18, 15, 15 }, COL_TILE_3, clip);
         bb_fill_rect((struct g_rect){ ix + 19, iy + 18, 15, 15 }, COL_TILE_4, clip);
+    } else {
+        /* DOOM icon: flat crimson shield with stylized amber visor/skull */
+        bb_fill_rect((struct g_rect){ ix + 1,  iy,      34, 34 }, 0x00991B1Bu, clip);
+        bb_fill_rect((struct g_rect){ ix + 3,  iy + 2,  30, 30 }, 0x00DC2626u, clip);
+        bb_fill_rect((struct g_rect){ ix + 6,  iy + 6,  24, 10 }, 0x00FBBF24u, clip);
+        bb_fill_rect((struct g_rect){ ix + 9,  iy + 9,  6,  4  }, 0x00111827u, clip);
+        bb_fill_rect((struct g_rect){ ix + 21, iy + 9,  6,  4  }, 0x00111827u, clip);
+        bb_fill_rect((struct g_rect){ ix + 11, iy + 19, 14, 9  }, 0x00111827u, clip);
+        bb_fill_rect((struct g_rect){ ix + 14, iy + 22, 8,  4  }, 0x00F59E0Bu, clip);
     }
 
     const char *lbl = g_icon_labels[idx];
@@ -658,9 +670,10 @@ static void bb_draw_start_menu(struct g_rect clip) {
         if (i == g_menu_hover) {
             bb_fill_rect(ir, COL_MENU_HOVER, clip);
         }
-        uint32_t dot_col = (i == 5) ? COL_CLOSE_BG :
-                           ((i == 4) ? 0x000D9488u :
-                           ((i == 1) ? 0x00F59E0Bu : COL_TITLE_ACTIVE));
+        uint32_t dot_col = (i == 6) ? COL_CLOSE_BG :
+                           ((i == 5) ? 0x000D9488u :
+                           ((i == 4) ? 0x00DC2626u :
+                           ((i == 1) ? 0x00F59E0Bu : COL_TITLE_ACTIVE)));
         bb_fill_rect((struct g_rect){ ir.x + 12, ir.y + 11, 10, 10 }, dot_col, clip);
         bb_draw_text(ir.x + 32, ir.y + 9, g_menu_labels[i], COL_WHITE, clip);
     }
@@ -1240,9 +1253,9 @@ static void handle_mouse_click_locked(int32_t mx, int32_t my, uint8_t btns,
 static void execute_menu_action(int action) {
     if (action >= 0 && action < DESKTOP_ICON_CNT) {
         (void)process_spawn_path(g_app_paths[action], 0, NULL);
-    } else if (action == 4) {
-        g_wants_shell = true;
     } else if (action == 5) {
+        g_wants_shell = true;
+    } else if (action == 6) {
         serial_puts("[SYS] Reboot requested\n");
         __asm__ volatile("cli");
         for (uint32_t i = 0; i < 100000u; i++) {
