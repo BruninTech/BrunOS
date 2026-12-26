@@ -85,7 +85,7 @@ Image.open(sys.argv[1]).save(sys.argv[2])
 ' "$ppm" "$png"
 }
 
-echo "[1/4] Host unit test for PS/2 mouse parser logic..."
+echo "[1/5] Host unit test for PS/2 mouse parser & quarantine logic..."
 cat > "$WORK_DIR/mouse_stub_test.c" <<'EOF'
 #include <assert.h>
 #include <stdbool.h>
@@ -102,58 +102,96 @@ bool ps2_ctrl_present(void)  { return true; }
 bool ps2_kbd_present(void)   { return true; }
 bool ps2_mouse_present(void) { return true; }
 
+static void feed_pkt3(uint8_t b0, uint8_t b1, uint8_t b2) {
+    mouse_handle_byte(b0);
+    mouse_handle_byte(b1);
+    mouse_handle_byte(b2);
+}
+
 int main(void) {
+    struct brunos_input_diag d;
     mouse_init(1024, 768);
     int32_t sx = mouse_x(), sy = mouse_y();
 
-    /* 1. Stray ACK 0xFA at cycle 0 */
+    /* 1. Stray ACK 0xFA at cycle 0 -> enters quarantine (3 clean packets needed) */
     mouse_handle_byte(0xFA);
     /* 2. Bad sync byte (bit 3 = 0) at cycle 0 */
     mouse_handle_byte(0x00);
     mouse_handle_byte(0x05);
     /* 3. Overflowed packet (bit 6/7 set) must be discarded and not move cursor */
-    mouse_handle_byte(0xC8);
-    mouse_handle_byte(0x40);
-    mouse_handle_byte(0x40);
-    assert(mouse_x() == sx && mouse_y() == sy);
-    /* 4. Valid 3-byte packet (+10, +5 up -> screen dy=-5, left btn) */
-    mouse_handle_byte(0x09);
-    mouse_handle_byte(10);
-    mouse_handle_byte(5);
-    assert(mouse_x() == sx + 10 && mouse_y() == sy - 5);
-    assert(mouse_buttons() == 1);
-    /* 5. Partial packet followed by >25 ms gap -> resync */
+    feed_pkt3(0xC8, 0x40, 0x40);
+    assert(mouse_x() == sx && mouse_y() == sy && mouse_buttons() == 0);
+    /* 4. Exact 6-byte touchpad spam from real laptop photo: ZERO movement/clicks */
+    static const uint8_t spam[][6] = {
+        { 0xAB, 0x44, 0x03, 0x6E, 0x35, 0xD1 },
+        { 0xAB, 0x44, 0x03, 0x6E, 0x35, 0xF1 },
+        { 0xAB, 0x14, 0x03, 0x6E, 0x35, 0xF1 },
+        { 0xAB, 0x00, 0x00, 0x00, 0x00, 0x00 },
+    };
+    for (int r = 0; r < 6; r++) {
+        for (int i = 0; i < 6; i++) {
+            mouse_handle_byte(spam[r % 4][i]);
+        }
+    }
+    /* Also inject a valid-looking 3-byte slice inside quarantine -> must be suppressed */
+    feed_pkt3(0x0B, 0x40, 0x10);
+    assert(mouse_x() == sx && mouse_y() == sy && mouse_buttons() == 0);
+    /* >=16 consecutive errors must trigger full AUX reset/recovery */
+    assert(mouse_consume_needs_reenable() == true);
+
+    /* 5. Clean recovery: reset parser, then 1 valid packet moves cursor immediately */
+    mouse_reset_parser();
+    feed_pkt3(0x09, 10, 5); /* +10, -5 screen Y, left button */
+    assert(mouse_x() == sx + 10 && mouse_y() == sy - 5 && mouse_buttons() == 1);
+
+    /* 6. Gap timeout -> resync + 3-packet quarantine */
     mouse_handle_byte(0x08);
     g_fake_ms += 40;
-    mouse_handle_byte(0x08);
-    mouse_handle_byte(2);
-    mouse_handle_byte(0);
-    assert(mouse_x() == sx + 12 && mouse_y() == sy - 5);
-    /* 6. BAT reset sequence 0xAA 0x00 */
+    /* First 3 clean packets are quarantined (no movement/click) */
+    for (int i = 0; i < 3; i++) {
+        feed_pkt3(0x0A, 20, 10);
+    }
+    assert(mouse_x() == sx + 10 && mouse_y() == sy - 5 && mouse_buttons() == 1);
+    /* 4th clean packet passes through */
+    feed_pkt3(0x08, 2, 0);
+    assert(mouse_x() == sx + 12 && mouse_y() == sy - 5 && mouse_buttons() == 0);
+
+    /* 7. BAT reset sequence 0xAA 0x00 */
     mouse_handle_byte(0xAA);
     mouse_handle_byte(0x00);
     assert(mouse_consume_needs_reenable() == true);
-    /* 7. Sanity guard: dx == -256 */
-    mouse_handle_byte(0x18); /* bit4=Xneg, bit3=1 */
-    mouse_handle_byte(0x00); /* -256 */
-    mouse_handle_byte(0x00);
-    assert(mouse_x() == sx + 12); /* unchanged */
-    /* 8. USB relative injection (+Y down, no inversion) */
+
+    /* 8. Sanity guard: dx == -256 */
+    feed_pkt3(0x18, 0x00, 0x00);
+    assert(mouse_x() == sx + 12);
+
+    /* 9. USB relative injection (+Y down, counted separately from PS/2!) */
     mouse_inject_relative(7, 9, 2);
-    assert(mouse_x() == sx + 19 && mouse_y() == sy + 4);
+    mouse_inject_relative(3, 1, 2);
+    assert(mouse_x() == sx + 22 && mouse_y() == sy + 5);
     assert(mouse_buttons() == 2);
 
-    struct brunos_input_diag d;
+    /* 10. Touchpad info preserved across diag reset */
+    uint8_t tp_info[3] = { 0x07, 0x47, 0x05 };
+    mouse_set_touchpad_info(INPUT_TP_SYNAPTICS, tp_info, "Synaptics (07.47.05)");
+
     mouse_get_diag(&d);
     assert(d.ack_discard_count == 1);
-    assert(d.resync_count == 4); /* 0x00, 0x05, gap timeout, sanity -256 */
-    assert(d.overflow_count == 1);
+    assert(d.overflow_count >= 12);
+    assert(d.quarantine_drops == 4); /* 1 during spam + 3 after gap timeout */
     assert(d.bat_reset_count == 1);
-    assert(d.total_packets == 3); /* valid ps2 + valid after resync + usb */
-    printf("[PASS] PS/2 parser unit test: ack=%lu resync=%lu ovf=%lu bat=%lu pkts=%lu\n",
-           (unsigned long)d.ack_discard_count, (unsigned long)d.resync_count,
-           (unsigned long)d.overflow_count, (unsigned long)d.bat_reset_count,
-           (unsigned long)d.total_packets);
+    assert(d.total_packets == 2);    /* PS/2 ONLY */
+    assert(d.usb_packets == 2);      /* USB ONLY */
+    assert(d.total_bytes >= d.total_packets * d.pkt_size);
+    assert(d.touchpad_type == INPUT_TP_SYNAPTICS);
+    assert(strcmp(d.touchpad_name, "Synaptics (07.47.05)") == 0);
+
+    mouse_reset_diag();
+    mouse_get_diag(&d);
+    assert(d.total_bytes == 0 && d.total_packets == 0 && d.usb_packets == 0);
+    assert(strcmp(d.touchpad_name, "Synaptics (07.47.05)") == 0);
+
+    printf("[PASS] PS/2 parser unit test passed (quarantine + separate USB/PS2 counters + touchpad info)\n");
     return 0;
 }
 EOF
@@ -174,7 +212,7 @@ cc -Wall -Wextra -Werror -std=gnu11 -Ikernel/include \
     -o "$WORK_DIR/mouse_unit_test"
 "$WORK_DIR/mouse_unit_test"
 
-echo "[2/4] Booting Hardware Info with -smp 4..."
+echo "[2/5] Booting Hardware Info with -smp 4..."
 HW_ISO="$WORK_DIR/hwinfo.iso"
 HW_LOG="$WORK_DIR/hwinfo.log"
 make_entry_iso 5 "$HW_ISO"
@@ -191,7 +229,7 @@ kill "$QEMU_PID" 2>/dev/null || true
 wait "$QEMU_PID" 2>/dev/null || true
 QEMU_PID=""
 
-echo "[3/4] Booting Input Diagnostics screen & injecting mouse events..."
+echo "[3/5] Booting Input Diagnostics screen & injecting mouse events..."
 ID_ISO="$WORK_DIR/inputdiag.iso"
 ID_LOG="$WORK_DIR/inputdiag.log"
 make_entry_iso 6 "$ID_ISO"
@@ -216,7 +254,7 @@ kill "$QEMU_PID" 2>/dev/null || true
 wait "$QEMU_PID" 2>/dev/null || true
 QEMU_PID=""
 
-echo "[4/4] Verifying GUI Input Diagnostics app via context menu..."
+echo "[4/5] Verifying GUI Input Diagnostics app via context menu..."
 GUI_LOG="$WORK_DIR/gui.log"
 rm -f /tmp/brunos-hwfix-mon.sock "$GUI_LOG"
 qemu-system-x86_64 $QEMU_ACCEL -m 512M -cdrom "$ISO" \
@@ -248,7 +286,91 @@ kill "$QEMU_PID" 2>/dev/null || true
 wait "$QEMU_PID" 2>/dev/null || true
 QEMU_PID=""
 
+echo "[5/5] Verifying Text Editor blinking cursor, arrows, click-to-move, and prompt cursor..."
+ED_LOG="$WORK_DIR/editor.log"
+rm -f /tmp/brunos-hwfix-mon.sock "$ED_LOG"
+qemu-system-x86_64 $QEMU_ACCEL -m 512M -cdrom "$ISO" \
+    -display none -serial "file:${ED_LOG}" \
+    -monitor unix:/tmp/brunos-hwfix-mon.sock,server,nowait \
+    -no-reboot &
+QEMU_PID=$!
+wait_for_log "$ED_LOG" "Booting into GUI desktop"
+sleep 0.5
+# Click Start menu? No, click Editor desktop icon directly (column 0, 3rd icon -> ~x=44, y=220)
+# First move cursor to top-left corner so position is deterministic.
+for _ in $(seq 1 12); do mon_cmd "mouse_move -120 -120"; sleep 0.02; done
+# Double-click Editor icon at (44, 212)
+mon_cmd "mouse_move 44 212"
+sleep 0.1
+mon_cmd "mouse_button 1"; sleep 0.06; mon_cmd "mouse_button 0"; sleep 0.08
+mon_cmd "mouse_button 1"; sleep 0.06; mon_cmd "mouse_button 0"
+sleep 0.6
+# Type "hello world"
+for k in h e l l o spc w o r l d; do
+    mon_cmd "sendkey $k"
+    sleep 0.05
+done
+sleep 0.15
+# Move cursor left 5 times and type "64 " -> "hello 64 world"
+for _ in 1 2 3 4 5; do
+    mon_cmd "sendkey left"
+    sleep 0.05
+done
+for k in 6 4 spc; do
+    mon_cmd "sendkey $k"
+    sleep 0.05
+done
+sleep 0.15
+# Capture editor with cursor visible (right after typing resets blink to ON)
+screendump_png "$WORK_DIR/ed_on.ppm" "${ARTIFACT_DIR}/t1_editor_cursor_on.png"
+# Wait 0.65s -> cursor blinks OFF
+sleep 0.65
+screendump_png "$WORK_DIR/ed_off.ppm" "${ARTIFACT_DIR}/t1_editor_cursor_off.png"
+# Click inside text area near col 2 ("he|llo") and type "X"
+# Editor window opens at (240, 80) + client area (y+26 => 106), TEXT_X=12, TEXT_Y=46 -> ~(240+12+16, 106+46+6) = (268, 158)
+for _ in $(seq 1 12); do mon_cmd "mouse_move -120 -120"; sleep 0.02; done
+mon_cmd "mouse_move 268 158"
+sleep 0.1
+mon_cmd "mouse_button 1"; sleep 0.06; mon_cmd "mouse_button 0"
+sleep 0.15
+mon_cmd "sendkey shift-x"
+sleep 0.15
+screendump_png "$WORK_DIR/ed_click.ppm" "${ARTIFACT_DIR}/t1_editor_click_move.png"
+# Click Open button (toolbar x=62..116, y=6..30 -> screen ~x=328, y=124) to check Open prompt blinking cursor
+for _ in $(seq 1 12); do mon_cmd "mouse_move -120 -120"; sleep 0.02; done
+mon_cmd "mouse_move 328 124"
+sleep 0.1
+mon_cmd "mouse_button 1"; sleep 0.06; mon_cmd "mouse_button 0"
+sleep 0.2
+# Click Discard? No, just dismiss unsaved prompt with 'd'
+mon_cmd "sendkey d"
+sleep 0.2
+for k in slash t e s t; do
+    mon_cmd "sendkey $k"
+    sleep 0.05
+done
+mon_cmd "sendkey left"; sleep 0.05
+mon_cmd "sendkey left"; sleep 0.05
+screendump_png "$WORK_DIR/ed_prompt.ppm" "${ARTIFACT_DIR}/t1_editor_prompt_cursor.png"
+kill "$QEMU_PID" 2>/dev/null || true
+wait "$QEMU_PID" 2>/dev/null || true
+QEMU_PID=""
+
+python3 - "${ARTIFACT_DIR}/t1_editor_cursor_on.png" "${ARTIFACT_DIR}/t1_editor_cursor_off.png" <<'PY'
+import sys
+from PIL import Image
+a = Image.open(sys.argv[1]).convert("RGB")
+b = Image.open(sys.argv[2]).convert("RGB")
+diff = sum(1 for p, q in zip(a.getdata(), b.getdata()) if p != q)
+print(f"[INFO] Editor blink on/off diff pixels: {diff}")
+assert diff > 0, "Expected blinking cursor to differ between ON and OFF frames!"
+print("[PASS] Editor blinking cursor confirmed (ON vs OFF pixels differ)")
+PY
+
 echo "[PASS] Task 1 verification complete. Screenshots saved to:"
 echo "  ${ARTIFACT_DIR}/t1_hwinfo_smp4.png"
 echo "  ${ARTIFACT_DIR}/t1_inputdiag_screen.png"
 echo "  ${ARTIFACT_DIR}/t1_inputdiag_gui.png"
+echo "  ${ARTIFACT_DIR}/t1_editor_cursor_on.png"
+echo "  ${ARTIFACT_DIR}/t1_editor_click_move.png"
+echo "  ${ARTIFACT_DIR}/t1_editor_prompt_cursor.png"

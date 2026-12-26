@@ -955,10 +955,11 @@ static void draw_inputdiag_screen(const struct brunos_input_diag *d) {
     char line[160];
     uint64_t y = 56;
     ksnprintf(line, sizeof(line),
-              "PS/2: CTRL=%s KBD=%s MOUSE=%s (id=0x%02x, %uB pkt, cyc=%u)  |  USB: KBD=%u MOUSE=%u",
+              "PS/2: CTRL=%s KBD=%s MOUSE=%s [%s, ID 0x%02x, %uB, cyc=%u]  |  USB: K=%u M=%u",
               d->ps2_ctrl ? "OK" : "NO",
               d->ps2_kbd ? "OK" : "LEG",
               d->ps2_mouse ? "OK" : "NO",
+              d->touchpad_name[0] ? d->touchpad_name : "Standard PS/2",
               d->mouse_id, d->pkt_size, d->cycle,
               d->usb_kbd_count, d->usb_mouse_count);
     fb_draw_string(20, y, line, white, bg); y += 20;
@@ -977,15 +978,15 @@ static void draw_inputdiag_screen(const struct brunos_input_diag *d) {
     fb_fill_rect(20, y, cw, 62, card);
     fb_fill_rect(20, y, cw, 2, acc);
     ksnprintf(line, sizeof(line),
-              "Bytes: %-8lu  Valid Pkts: %-8lu  Resyncs: %-6lu  Overflows: %-6lu",
-              d->total_bytes, d->total_packets, d->resync_count, d->overflow_count);
+              "PS/2 Bytes: %-7lu  PS/2 Valid: %-7lu  USB Pkts: %-7lu  Resyncs: %-5lu",
+              d->total_bytes, d->total_packets, d->usb_packets, d->resync_count);
     fb_draw_string(30, y + 12, line,
                    (d->resync_count || d->overflow_count) ? warn : ok, card);
 
     ksnprintf(line, sizeof(line),
-              "Status Err: %-5lu  Non-AUX: %-6lu  BAT Resets: %-4lu  ACK Disc: %-5lu  Drops: %-5lu",
-              d->status_err_count, d->non_aux_count, d->bat_reset_count,
-              d->ack_discard_count, d->queue_drop_count);
+              "Ovf: %-5lu  Quarant: %-5lu  StatErr: %-4lu  BATRst: %-4lu  ACK: %-4lu  Drop: %-4lu",
+              d->overflow_count, d->quarantine_drops, d->status_err_count,
+              d->bat_reset_count, d->ack_discard_count, d->queue_drop_count);
     fb_draw_string(30, y + 34, line,
                    (d->status_err_count || d->non_aux_count || d->bat_reset_count || d->queue_drop_count) ? err : fg,
                    card);
@@ -1028,7 +1029,8 @@ static void draw_inputdiag_screen(const struct brunos_input_diag *d) {
             else if (p->err_flags & INPUT_PKT_ERR_STATUS)   { st = "STAT_ERR"; scol = err; }
             else if (p->err_flags & INPUT_PKT_ERR_OVERFLOW) { st = "OVERFLOW"; scol = warn; }
             else if (p->err_flags & INPUT_PKT_ERR_SANITY)   { st = "SANITY";   scol = warn; }
-            else if (p->err_flags & INPUT_PKT_ERR_RESYNC)   { st = "RESYNC";   scol = warn; }
+            else if (p->err_flags & INPUT_PKT_ERR_QUARANTINE) { st = "QUARANT"; scol = warn; }
+            else if (p->err_flags & INPUT_PKT_ERR_RESYNC)     { st = "RESYNC";  scol = warn; }
             else if (p->err_flags & INPUT_PKT_ERR_ACK)      { st = "ACK_DROP"; scol = muted; }
 
             uint8_t b0 = p->bytes[0];

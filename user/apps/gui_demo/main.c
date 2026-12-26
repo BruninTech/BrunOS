@@ -1,8 +1,12 @@
 #include <brunos/gui.h>
+#include <brunos/syscall.h>
 #include <brunos/sysinfo.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+
+#define BLINK_MS 500ULL
 
 #define BG      0x001E293Bu
 #define CARD    0x000F172Au
@@ -16,12 +20,25 @@
 #define WHITE   0x00FFFFFFu
 
 static struct win_info g_win;
-static int g_focused = 0;
+static int g_focused = 1;
 static uint8_t g_typed[40];
 static int g_typed_len = 0;
+static int g_tcursor = 0;
+static uint64_t g_blink_base_ms = 0;
+static bool g_cursor_vis = true;
 static char g_last_key[40] = "none";
 static int32_t g_mx = 0, g_my = 0;
 static int g_clicks = 0;
+
+static void blink_reset(void) {
+    g_blink_base_ms = sys_uptime_ms();
+    g_cursor_vis = true;
+}
+
+static bool compute_blink_vis(void) {
+    if (!g_focused) return false;
+    return (((sys_uptime_ms() - g_blink_base_ms) / BLINK_MS) % 2ULL) == 0ULL;
+}
 
 static void draw_content(void) {
     gfx_fill_rect(&g_win, 0, 0, (int32_t)g_win.width, (int32_t)g_win.height, BG);
@@ -44,6 +61,9 @@ static void draw_content(void) {
     for (i = 0; i < g_typed_len; i++) tbuf[i] = (char)g_typed[i];
     tbuf[i] = '\0';
     gfx_draw_text(&g_win, 20, 74, tbuf, WHITE, CARD);
+    if (g_focused && g_cursor_vis) {
+        gfx_fill_rect(&g_win, 20 + g_tcursor * FONT_WIDTH, 75, 2, FONT_HEIGHT - 2, ACCENT);
+    }
 
     /* Last key & mouse info */
     char line[64];
@@ -74,13 +94,14 @@ int main(void) {
         return 1;
     }
 
+    blink_reset();
     draw_content();
     (void)win_present(g_win.id, NULL);
 
     uint64_t last_refresh = 0;
     for (;;) {
         struct win_event ev;
-        int64_t r = win_wait_event(g_win.id, &ev, 250);
+        int64_t r = win_wait_event(g_win.id, &ev, 80);
         int dirty = 0;
 
         if (r == 1) {
@@ -88,17 +109,44 @@ int main(void) {
                 break;
             } else if (ev.type == WIN_EV_FOCUS_IN) {
                 g_focused = 1;
+                blink_reset();
                 dirty = 1;
             } else if (ev.type == WIN_EV_FOCUS_OUT) {
                 g_focused = 0;
+                g_cursor_vis = false;
                 dirty = 1;
             } else if (ev.type == WIN_EV_KEY_DOWN) {
+                blink_reset();
                 snprintf(g_last_key, sizeof(g_last_key), "DOWN sc=0x%02x mod=0x%02x",
                          ev.scancode, ev.modifiers);
-                if (ev.ch == '\b') {
-                    if (g_typed_len > 0) g_typed_len--;
+                if (ev.keycode == KEY_LEFT) {
+                    if (g_tcursor > 0) g_tcursor--;
+                } else if (ev.keycode == KEY_RIGHT) {
+                    if (g_tcursor < g_typed_len) g_tcursor++;
+                } else if (ev.keycode == KEY_HOME) {
+                    g_tcursor = 0;
+                } else if (ev.keycode == KEY_END) {
+                    g_tcursor = g_typed_len;
+                } else if (ev.keycode == KEY_DELETE) {
+                    if (g_tcursor < g_typed_len) {
+                        memmove(g_typed + g_tcursor, g_typed + g_tcursor + 1,
+                                (size_t)(g_typed_len - g_tcursor - 1));
+                        g_typed_len--;
+                    }
+                } else if (ev.ch == '\b') {
+                    if (g_tcursor > 0) {
+                        memmove(g_typed + g_tcursor - 1, g_typed + g_tcursor,
+                                (size_t)(g_typed_len - g_tcursor));
+                        g_tcursor--;
+                        g_typed_len--;
+                    }
                 } else if ((ev.ch >= 0x20 && ev.ch <= 0x7E) || ev.ch >= 0xA0) {
-                    if (g_typed_len < 36) g_typed[g_typed_len++] = ev.ch;
+                    if (g_typed_len < 36) {
+                        memmove(g_typed + g_tcursor + 1, g_typed + g_tcursor,
+                                (size_t)(g_typed_len - g_tcursor));
+                        g_typed[g_tcursor++] = ev.ch;
+                        g_typed_len++;
+                    }
                 }
                 dirty = 1;
             } else if (ev.type == WIN_EV_KEY_UP) {
@@ -115,11 +163,24 @@ int main(void) {
                 if (ev.mouse_x >= 248 && ev.mouse_x < 348 &&
                     ev.mouse_y >= 12 && ev.mouse_y < 36) {
                     g_clicks++;
+                } else if (ev.mouse_x >= 12 && ev.mouse_x < 348 &&
+                           ev.mouse_y >= 48 && ev.mouse_y < 100) {
+                    int col = (ev.mouse_x - 20 + FONT_WIDTH / 2) / FONT_WIDTH;
+                    if (col < 0) col = 0;
+                    if (col > g_typed_len) col = g_typed_len;
+                    g_tcursor = col;
+                    blink_reset();
                 }
                 dirty = 1;
             }
         } else if (r < 0) {
             break;
+        }
+
+        bool vis = compute_blink_vis();
+        if (vis != g_cursor_vis) {
+            g_cursor_vis = vis;
+            dirty = 1;
         }
 
         struct brunos_sysinfo info;

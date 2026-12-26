@@ -5,13 +5,20 @@
 
 #define INPUT_DIAG_MAX_PKTS 24u
 
-#define INPUT_PKT_ERR_OVERFLOW 0x01u
-#define INPUT_PKT_ERR_RESYNC   0x02u
-#define INPUT_PKT_ERR_STATUS   0x04u
-#define INPUT_PKT_ERR_BAT      0x08u
-#define INPUT_PKT_ERR_ACK      0x10u
-#define INPUT_PKT_ERR_SANITY   0x20u
-#define INPUT_PKT_ERR_USB      0x40u
+#define INPUT_PKT_ERR_OVERFLOW   0x01u
+#define INPUT_PKT_ERR_RESYNC     0x02u
+#define INPUT_PKT_ERR_STATUS     0x04u
+#define INPUT_PKT_ERR_BAT        0x08u
+#define INPUT_PKT_ERR_ACK        0x10u
+#define INPUT_PKT_ERR_SANITY     0x20u
+#define INPUT_PKT_ERR_USB        0x40u
+#define INPUT_PKT_ERR_QUARANTINE 0x80u
+
+#define INPUT_TP_UNKNOWN         0u
+#define INPUT_TP_SYNAPTICS       1u
+#define INPUT_TP_ELANTECH        2u
+#define INPUT_TP_ALPS            3u
+#define INPUT_TP_INTELLIMOUSE    4u
 
 struct brunos_raw_pkt {
     uint64_t ts_ms;
@@ -31,12 +38,17 @@ struct brunos_input_diag {
     uint8_t  cycle;
     uint8_t  buttons;
     uint8_t  mouse_id;
+    uint8_t  touchpad_type;
+    uint8_t  touchpad_info[3];
     uint8_t  reserved0;
+    char     touchpad_name[32];
     int32_t  mouse_x;
     int32_t  mouse_y;
 
     uint64_t total_bytes;
     uint64_t total_packets;
+    uint64_t usb_packets;
+    uint64_t quarantine_drops;
     uint64_t resync_count;
     uint64_t overflow_count;
     uint64_t status_err_count;

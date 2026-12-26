@@ -1,5 +1,6 @@
 #include <brunos/fs.h>
 #include <brunos/gui.h>
+#include <brunos/syscall.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -14,6 +15,11 @@
 #define VIS_COLS    66
 #define TEXT_X      12
 #define TEXT_Y      46
+#define PROMPT_X    108
+#define PROMPT_W    340
+#define PROMPT_TX   114
+#define PROMPT_VIS  41
+#define BLINK_MS    500ULL
 
 #define BG          0x001E293Bu
 #define TOOLBAR     0x000F172Au
@@ -73,6 +79,53 @@ static enum ui_mode g_mode = MODE_EDIT;
 static enum pending_act g_pending = ACT_NONE;
 static char g_pbuf[VFS_PATH_MAX];
 static int g_plen = 0;
+static int g_pcursor = 0;
+static int g_pscroll = 0;
+static bool g_focused = true;
+static uint64_t g_blink_base_ms = 0;
+static bool g_cursor_vis = true;
+
+static void blink_reset(void) {
+    g_blink_base_ms = sys_uptime_ms();
+    g_cursor_vis = true;
+}
+
+static bool compute_blink_vis(void) {
+    if (!g_focused) return false;
+    return (((sys_uptime_ms() - g_blink_base_ms) / BLINK_MS) % 2ULL) == 0ULL;
+}
+
+static void ensure_prompt_visible(void) {
+    if (g_pcursor < g_pscroll) g_pscroll = g_pcursor;
+    if (g_pcursor > g_pscroll + PROMPT_VIS) g_pscroll = g_pcursor - PROMPT_VIS;
+    if (g_pscroll < 0) g_pscroll = 0;
+}
+
+static void ensure_cursor_visible(void);
+
+static void click_to_text_cursor(int32_t mx, int32_t my) {
+    int target_r = g_scroll_row + (my - TEXT_Y) / FONT_HEIGHT;
+    int target_c = (mx - TEXT_X + FONT_WIDTH / 2) / FONT_WIDTH;
+    if (target_r < 0) target_r = 0;
+    if (target_c < 0) target_c = 0;
+
+    int r = 0, c = 0;
+    for (int i = 0; i <= g_len; i++) {
+        if (r == target_r && (c == target_c || i == g_len || g_text[i] == '\n')) {
+            g_cursor = i;
+            ensure_cursor_visible();
+            blink_reset();
+            return;
+        }
+        if (i < g_len) {
+            if (g_text[i] == '\n') { r++; c = 0; }
+            else c++;
+        }
+    }
+    g_cursor = g_len;
+    ensure_cursor_visible();
+    blink_reset();
+}
 
 static void compute_cursor_rc(int pos, int *out_row, int *out_col) {
     int r = 0, c = 0;
@@ -227,7 +280,8 @@ static void render(void) {
 
     int cr = 0, cc = 0;
     compute_cursor_rc(g_cursor, &cr, &cc);
-    if (cr >= g_scroll_row && cr < g_scroll_row + VIS_ROWS && cc < VIS_COLS) {
+    if (g_mode == MODE_EDIT && g_focused && g_cursor_vis &&
+        cr >= g_scroll_row && cr < g_scroll_row + VIS_ROWS && cc < VIS_COLS) {
         gfx_fill_rect(&g_win, TEXT_X + cc * FONT_WIDTH,
                       TEXT_Y + (cr - g_scroll_row) * FONT_HEIGHT + 1,
                       2, FONT_HEIGHT - 2, ACCENT);
@@ -244,9 +298,22 @@ static void render(void) {
         const char *lbl = (g_mode == MODE_OPEN_PROMPT) ? "Open path: " : "Save path: ";
         gfx_fill_rect(&g_win, 0, WIN_H - 42, WIN_W, 42, TOOLBAR);
         gfx_draw_text(&g_win, 12, WIN_H - 29, lbl, ACCENT, TOOLBAR);
-        gfx_fill_rect(&g_win, 108, WIN_H - 33, 340, 24, EDITOR_BG);
-        gfx_draw_border(&g_win, 108, WIN_H - 33, 340, 24, ACCENT);
-        gfx_draw_text(&g_win, 114, WIN_H - 29, g_pbuf, WHITE, EDITOR_BG);
+        gfx_fill_rect(&g_win, PROMPT_X, WIN_H - 33, PROMPT_W, 24, EDITOR_BG);
+        gfx_draw_border(&g_win, PROMPT_X, WIN_H - 33, PROMPT_W, 24, ACCENT);
+        char pvis[PROMPT_VIS + 1];
+        int avail = g_plen - g_pscroll;
+        if (avail < 0) avail = 0;
+        if (avail > PROMPT_VIS) avail = PROMPT_VIS;
+        if (avail > 0) memcpy(pvis, g_pbuf + g_pscroll, (size_t)avail);
+        pvis[avail] = '\0';
+        gfx_draw_text(&g_win, PROMPT_TX, WIN_H - 29, pvis, WHITE, EDITOR_BG);
+        if (g_focused && g_cursor_vis) {
+            int pcc = g_pcursor - g_pscroll;
+            if (pcc >= 0 && pcc <= PROMPT_VIS) {
+                gfx_fill_rect(&g_win, PROMPT_TX + pcc * FONT_WIDTH,
+                              WIN_H - 29, 2, FONT_HEIGHT - 2, ACCENT);
+            }
+        }
         gfx_draw_text(&g_win, 458, WIN_H - 29, "Enter/Esc", MUTED, TOOLBAR);
     } else {
         gfx_fill_rect(&g_win, 0, WIN_H - 34, WIN_W, 34, TOOLBAR);
@@ -263,11 +330,16 @@ static void start_prompt(enum ui_mode m, const char *init) {
     g_mode = m;
     g_pbuf[0] = '\0';
     g_plen = 0;
+    g_pcursor = 0;
+    g_pscroll = 0;
     if (init != NULL) {
         strncpy(g_pbuf, init, sizeof(g_pbuf) - 1);
         g_pbuf[sizeof(g_pbuf) - 1] = '\0';
         g_plen = (int)strlen(g_pbuf);
+        g_pcursor = g_plen;
+        ensure_prompt_visible();
     }
+    blink_reset();
 }
 
 static bool perform_pending(void) {
@@ -314,18 +386,35 @@ int main(int argc, char **argv) {
             snprintf(g_status, sizeof(g_status), "Last: %s", last_file);
         }
     }
+    blink_reset();
     render();
 
     bool exit_app = false;
     while (!exit_app) {
         struct win_event ev;
-        int64_t r = win_wait_event(g_win.id, &ev, 100);
+        int64_t r = win_wait_event(g_win.id, &ev, 80);
         if (r < 0) break;
-        if (r == 0) continue;
+        if (r == 0) {
+            bool vis = compute_blink_vis();
+            if (vis != g_cursor_vis) {
+                g_cursor_vis = vis;
+                if (g_mode == MODE_EDIT || g_mode == MODE_OPEN_PROMPT || g_mode == MODE_SAVE_PROMPT) {
+                    render();
+                }
+            }
+            continue;
+        }
 
         if (ev.type == WIN_EV_CLOSE) {
             exit_app = request_action(ACT_CLOSE);
+        } else if (ev.type == WIN_EV_FOCUS_IN) {
+            g_focused = true;
+            blink_reset();
+        } else if (ev.type == WIN_EV_FOCUS_OUT) {
+            g_focused = false;
+            g_cursor_vis = false;
         } else if (ev.type == WIN_EV_KEY_DOWN) {
+            blink_reset();
             if (g_mode == MODE_UNSAVED) {
                 if (ev.keycode == KEY_ESC) { g_mode = MODE_EDIT; g_pending = ACT_NONE; }
                 else if (ev.ch == 'd' || ev.ch == 'D') { g_mode = MODE_EDIT; exit_app = perform_pending(); }
@@ -350,12 +439,39 @@ int main(int argc, char **argv) {
                             g_mode = MODE_EDIT;
                         }
                     }
+                } else if (ev.keycode == KEY_LEFT) {
+                    if (g_pcursor > 0) { g_pcursor--; ensure_prompt_visible(); }
+                } else if (ev.keycode == KEY_RIGHT) {
+                    if (g_pcursor < g_plen) { g_pcursor++; ensure_prompt_visible(); }
+                } else if (ev.keycode == KEY_HOME) {
+                    g_pcursor = 0; ensure_prompt_visible();
+                } else if (ev.keycode == KEY_END) {
+                    g_pcursor = g_plen; ensure_prompt_visible();
+                } else if (ev.keycode == KEY_DELETE) {
+                    if (g_pcursor < g_plen) {
+                        memmove(g_pbuf + g_pcursor, g_pbuf + g_pcursor + 1,
+                                (size_t)(g_plen - g_pcursor - 1));
+                        g_plen--;
+                        g_pbuf[g_plen] = '\0';
+                        ensure_prompt_visible();
+                    }
                 } else if (ev.ch == '\b') {
-                    if (g_plen > 0) g_pbuf[--g_plen] = '\0';
+                    if (g_pcursor > 0) {
+                        memmove(g_pbuf + g_pcursor - 1, g_pbuf + g_pcursor,
+                                (size_t)(g_plen - g_pcursor));
+                        g_pcursor--;
+                        g_plen--;
+                        g_pbuf[g_plen] = '\0';
+                        ensure_prompt_visible();
+                    }
                 } else if ((ev.ch >= 0x20 && ev.ch <= 0x7E) || ev.ch >= 0xA0) {
                     if (g_plen < (int)sizeof(g_pbuf) - 1) {
-                        g_pbuf[g_plen++] = (char)ev.ch;
+                        memmove(g_pbuf + g_pcursor + 1, g_pbuf + g_pcursor,
+                                (size_t)(g_plen - g_pcursor));
+                        g_pbuf[g_pcursor++] = (char)ev.ch;
+                        g_plen++;
                         g_pbuf[g_plen] = '\0';
+                        ensure_prompt_visible();
                     }
                 }
             } else {
@@ -400,6 +516,15 @@ int main(int argc, char **argv) {
                 } else if (ev.mouse_x >= 394 && ev.mouse_x < 464) {
                     g_mode = MODE_EDIT; g_pending = ACT_NONE;
                 }
+            } else if ((g_mode == MODE_OPEN_PROMPT || g_mode == MODE_SAVE_PROMPT) &&
+                       ev.mouse_x >= PROMPT_X && ev.mouse_x < PROMPT_X + PROMPT_W &&
+                       ev.mouse_y >= WIN_H - 33 && ev.mouse_y < WIN_H - 9) {
+                int col = (ev.mouse_x - PROMPT_TX + FONT_WIDTH / 2) / FONT_WIDTH;
+                if (col < 0) col = 0;
+                int np = g_pscroll + col;
+                if (np > g_plen) np = g_plen;
+                g_pcursor = np;
+                blink_reset();
             } else if (ev.mouse_y < 36) {
                 if (ev.mouse_x >= 8 && ev.mouse_x < 56) exit_app = request_action(ACT_NEW);
                 else if (ev.mouse_x >= 62 && ev.mouse_x < 116) exit_app = request_action(ACT_OPEN);
@@ -407,6 +532,10 @@ int main(int argc, char **argv) {
                     if (g_path[0] != '\0') (void)save_file(g_path);
                     else start_prompt(MODE_SAVE_PROMPT, g_has_disk ? "/disk/Notes/" : "");
                 }
+            } else if (g_mode == MODE_EDIT &&
+                       ev.mouse_x >= 8 && ev.mouse_x < WIN_W - 8 &&
+                       ev.mouse_y >= 42 && ev.mouse_y < 42 + VIS_ROWS * FONT_HEIGHT + 12) {
+                click_to_text_cursor(ev.mouse_x, ev.mouse_y);
             }
         }
         if (!exit_app) render();

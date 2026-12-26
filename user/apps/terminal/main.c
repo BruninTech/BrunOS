@@ -43,6 +43,21 @@ static int g_total_lines = TERM_ROWS;
 static uint32_t g_fg = DEF_FG;
 static uint32_t g_bg = DEF_BG;
 static int g_bold = 0;
+static bool g_focused = true;
+static uint64_t g_blink_base_ms = 0;
+static bool g_cursor_vis = true;
+
+#define BLINK_MS 500ULL
+
+static void blink_reset(void) {
+    g_blink_base_ms = sys_uptime_ms();
+    g_cursor_vis = true;
+}
+
+static bool compute_blink_vis(void) {
+    if (!g_focused) return false;
+    return (((sys_uptime_ms() - g_blink_base_ms) / BLINK_MS) % 2ULL) == 0ULL;
+}
 
 static enum ansi_state g_state = ANSI_NORMAL;
 static uint32_t g_params[CSI_MAX_PARAMS];
@@ -234,7 +249,7 @@ static void render(void) {
         }
     }
 
-    if (g_scroll_off == 0) {
+    if (g_scroll_off == 0 && g_focused && g_cursor_vis) {
         int32_t cx = PAD_X + g_cur_col * FONT_WIDTH;
         int32_t cy = PAD_Y + g_cur_row * FONT_HEIGHT + (FONT_HEIGHT - 2);
         gfx_fill_rect(&g_win, cx, cy, FONT_WIDTH, 2, CURSOR_COL);
@@ -296,6 +311,7 @@ int main(void) {
         return 3;
     }
 
+    blink_reset();
     render();
 
     uint8_t rbuf[512];
@@ -309,6 +325,7 @@ int main(void) {
             if (n > 0) {
                 for (int64_t i = 0; i < n; i++) term_putc(rbuf[i]);
                 g_scroll_off = 0;
+                blink_reset();
                 dirty = true;
             } else if (n == 0) {
                 running = false; /* EOF: shell exited */
@@ -324,7 +341,16 @@ int main(void) {
             if (ev.type == WIN_EV_CLOSE) {
                 running = false;
                 break;
+            } else if (ev.type == WIN_EV_FOCUS_IN) {
+                g_focused = true;
+                blink_reset();
+                dirty = true;
+            } else if (ev.type == WIN_EV_FOCUS_OUT) {
+                g_focused = false;
+                g_cursor_vis = false;
+                dirty = true;
             } else if (ev.type == WIN_EV_KEY_DOWN) {
+                blink_reset();
                 if (ev.keycode == KEY_PGUP) {
                     g_scroll_off += 6;
                     if (g_scroll_off > max_scroll()) g_scroll_off = max_scroll();
@@ -370,6 +396,12 @@ int main(void) {
                     }
                 }
             }
+        }
+
+        bool vis = compute_blink_vis();
+        if (vis != g_cursor_vis) {
+            g_cursor_vis = vis;
+            if (g_scroll_off == 0) dirty = true;
         }
 
         if (dirty) {

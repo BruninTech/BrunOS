@@ -17,6 +17,7 @@ struct mouse_event {
 
 void mouse_init(int32_t max_w, int32_t max_h);
 void mouse_set_packet_size(uint8_t pkt_size, uint8_t mouse_id);
+void mouse_set_touchpad_info(uint8_t type, const uint8_t info[3], const char *name);
 void mouse_handle_byte(uint8_t byte);
 void mouse_inject_relative(int32_t dx, int32_t dy, uint8_t buttons);
 bool mouse_pop_event(struct mouse_event *out);

@@ -32,12 +32,13 @@ static void draw_diag(const struct win_info *win) {
     gfx_draw_border(win, WIN_W - 86, 7, 74, 24, ACCENT);
     gfx_draw_text(win, WIN_W - 69, 11, "Clear", WHITE, 0x001E3A5Fu);
 
-    char line[128];
+    char line[144];
     snprintf(line, sizeof(line),
-             "PS/2: CTRL=%s KBD=%s MOUSE=%s (ID 0x%02X, %uB, cyc %u) | USB: KBD=%u MOUSE=%u",
+             "PS/2: CTRL=%s KBD=%s MOUSE=%s [%s, ID 0x%02X, %uB, c%u] USB:K%u/M%u",
              g_diag.ps2_ctrl ? "OK" : "NO",
              g_diag.ps2_kbd ? "OK" : "LEG",
              g_diag.ps2_mouse ? "OK" : "NO",
+             g_diag.touchpad_name[0] ? g_diag.touchpad_name : "Standard PS/2",
              g_diag.mouse_id, g_diag.pkt_size, g_diag.cycle,
              g_diag.usb_kbd_count, g_diag.usb_mouse_count);
     gfx_draw_text(win, 14, 48, line, WHITE, BG);
@@ -55,15 +56,15 @@ static void draw_diag(const struct win_info *win) {
     gfx_draw_border(win, 14, 92, WIN_W - 28, 54, BORDER);
 
     snprintf(line, sizeof(line),
-             "Bytes: %-7lu  Valid: %-7lu  Resyncs: %-5lu  Overflows: %-5lu",
+             "PS/2 Bytes: %-7lu  PS/2 Valid: %-7lu  USB Pkts: %-6lu  Resyncs: %-4lu",
              g_diag.total_bytes, g_diag.total_packets,
-             g_diag.resync_count, g_diag.overflow_count);
+             g_diag.usb_packets, g_diag.resync_count);
     gfx_draw_text(win, 24, 102, line,
                   (g_diag.resync_count || g_diag.overflow_count) ? WARN_C : OK_COL, CARD);
 
     snprintf(line, sizeof(line),
-             "StatErr: %-4lu  NonAUX: %-5lu  BATRst: %-4lu  ACK: %-5lu  Drop: %-4lu",
-             g_diag.status_err_count, g_diag.non_aux_count,
+             "Ovf: %-4lu  Quar: %-4lu  StatErr: %-3lu  BATRst: %-3lu  ACK: %-3lu  Drop: %-3lu",
+             g_diag.overflow_count, g_diag.quarantine_drops, g_diag.status_err_count,
              g_diag.bat_reset_count, g_diag.ack_discard_count, g_diag.queue_drop_count);
     gfx_draw_text(win, 24, 122, line,
                   (g_diag.status_err_count || g_diag.non_aux_count || g_diag.bat_reset_count) ? ERR_C : FG, CARD);
@@ -103,7 +104,8 @@ static void draw_diag(const struct win_info *win) {
             else if (p->err_flags & INPUT_PKT_ERR_STATUS)   { st = "STAT_ERR"; scol = ERR_C; }
             else if (p->err_flags & INPUT_PKT_ERR_OVERFLOW) { st = "OVERFLOW"; scol = WARN_C; }
             else if (p->err_flags & INPUT_PKT_ERR_SANITY)   { st = "SANITY";   scol = WARN_C; }
-            else if (p->err_flags & INPUT_PKT_ERR_RESYNC)   { st = "RESYNC";   scol = WARN_C; }
+            else if (p->err_flags & INPUT_PKT_ERR_QUARANTINE) { st = "QUARANT"; scol = WARN_C; }
+            else if (p->err_flags & INPUT_PKT_ERR_RESYNC)     { st = "RESYNC";  scol = WARN_C; }
             else if (p->err_flags & INPUT_PKT_ERR_ACK)      { st = "ACK_DROP"; scol = MUTED; }
 
             uint8_t b0 = p->bytes[0];
@@ -139,8 +141,10 @@ int main(void) {
 
     uint64_t last_bytes = g_diag.total_bytes;
     uint64_t last_pkts = g_diag.total_packets;
-    uint64_t last_errs = g_diag.resync_count + g_diag.overflow_count + g_diag.status_err_count +
-                         g_diag.non_aux_count + g_diag.bat_reset_count + g_diag.ack_discard_count;
+    uint64_t last_usb_pkts = g_diag.usb_packets;
+    uint64_t last_errs = g_diag.resync_count + g_diag.overflow_count + g_diag.quarantine_drops +
+                         g_diag.status_err_count + g_diag.non_aux_count +
+                         g_diag.bat_reset_count + g_diag.ack_discard_count;
 
     for (;;) {
         struct win_event ev;
@@ -167,12 +171,15 @@ int main(void) {
         if (!need_redraw) {
             (void)input_diag_get(&g_diag, 0);
         }
-        uint64_t errs = g_diag.resync_count + g_diag.overflow_count + g_diag.status_err_count +
-                        g_diag.non_aux_count + g_diag.bat_reset_count + g_diag.ack_discard_count;
+        uint64_t errs = g_diag.resync_count + g_diag.overflow_count + g_diag.quarantine_drops +
+                        g_diag.status_err_count + g_diag.non_aux_count +
+                        g_diag.bat_reset_count + g_diag.ack_discard_count;
         if (need_redraw || g_diag.total_bytes != last_bytes ||
-            g_diag.total_packets != last_pkts || errs != last_errs) {
+            g_diag.total_packets != last_pkts || g_diag.usb_packets != last_usb_pkts ||
+            errs != last_errs) {
             last_bytes = g_diag.total_bytes;
             last_pkts = g_diag.total_packets;
+            last_usb_pkts = g_diag.usb_packets;
             last_errs = errs;
             draw_diag(&win);
             (void)win_present(win.id, NULL);

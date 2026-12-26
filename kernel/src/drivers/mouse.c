@@ -23,9 +23,14 @@ static uint8_t  g_packet[4];
 static uint8_t  g_pkt_size = 3;
 static uint8_t  g_mouse_id = 0;
 static uint8_t  g_cycle = 0;
+static uint8_t  g_tp_type = INPUT_TP_UNKNOWN;
+static uint8_t  g_tp_info[3] = { 0, 0, 0 };
+static char     g_tp_name[32] = "Standard PS/2";
 static bool     g_expect_bat_id = false;
 static volatile bool g_needs_reenable = false;
 static uint64_t g_last_byte_ms = 0;
+static uint8_t  g_sync_good_needed = 0;
+static uint32_t g_consec_errors = 0;
 
 /* Diagnostics ring buffer & counters (no heap allocation in IRQ). */
 static struct brunos_raw_pkt g_raw_pkts[INPUT_DIAG_MAX_PKTS];
@@ -33,7 +38,9 @@ static uint32_t g_raw_head = 0;
 static uint32_t g_raw_count = 0;
 
 static volatile uint64_t g_total_bytes = 0;
-static volatile uint64_t g_total_packets = 0;
+static volatile uint64_t g_ps2_valid_packets = 0;
+static volatile uint64_t g_usb_packets = 0;
+static volatile uint64_t g_quarantine_drops = 0;
 static volatile uint64_t g_resync_count = 0;
 static volatile uint64_t g_overflow_count = 0;
 static volatile uint64_t g_status_err_count = 0;
@@ -43,6 +50,15 @@ static volatile uint64_t g_ack_discard_count = 0;
 
 static volatile uint32_t g_usb_kbd_count = 0;
 static volatile uint32_t g_usb_mouse_count = 0;
+
+static void note_ps2_error(void) {
+    g_sync_good_needed = 3u;
+    g_consec_errors++;
+    if (g_consec_errors >= 16u) {
+        g_needs_reenable = true;
+        g_consec_errors = 0u;
+    }
+}
 
 static void record_raw_pkt(uint64_t ts_ms, uint8_t len, const uint8_t *bytes,
                            uint8_t valid, uint8_t err_flags, int16_t dx, int16_t dy) {
@@ -107,9 +123,15 @@ void mouse_init(int32_t max_w, int32_t max_h) {
     g_pkt_size = 3;
     g_mouse_id = 0;
     g_cycle = 0;
+    g_tp_type = INPUT_TP_UNKNOWN;
+    g_tp_info[0] = 0; g_tp_info[1] = 0; g_tp_info[2] = 0;
+    strncpy(g_tp_name, "Standard PS/2", sizeof(g_tp_name) - 1);
+    g_tp_name[sizeof(g_tp_name) - 1] = '\0';
     g_expect_bat_id = false;
     g_needs_reenable = false;
     g_last_byte_ms = 0;
+    g_sync_good_needed = 0;
+    g_consec_errors = 0;
     g_head = 0;
     g_tail = 0;
     g_dropped = 0;
@@ -123,17 +145,36 @@ void mouse_set_packet_size(uint8_t pkt_size, uint8_t mouse_id) {
     g_expect_bat_id = false;
 }
 
+void mouse_set_touchpad_info(uint8_t type, const uint8_t info[3], const char *name) {
+    g_tp_type = type;
+    if (info != NULL) {
+        g_tp_info[0] = info[0];
+        g_tp_info[1] = info[1];
+        g_tp_info[2] = info[2];
+    } else {
+        g_tp_info[0] = 0; g_tp_info[1] = 0; g_tp_info[2] = 0;
+    }
+    if (name != NULL && name[0] != '\0') {
+        strncpy(g_tp_name, name, sizeof(g_tp_name) - 1);
+        g_tp_name[sizeof(g_tp_name) - 1] = '\0';
+    }
+}
+
 void mouse_reset_parser(void) {
     g_cycle = 0;
     g_expect_bat_id = false;
     g_last_byte_ms = 0;
+    g_sync_good_needed = 0;
+    g_consec_errors = 0;
 }
 
 void mouse_reset_diag(void) {
     g_raw_head = 0;
     g_raw_count = 0;
     g_total_bytes = 0;
-    g_total_packets = 0;
+    g_ps2_valid_packets = 0;
+    g_usb_packets = 0;
+    g_quarantine_drops = 0;
     g_resync_count = 0;
     g_overflow_count = 0;
     g_status_err_count = 0;
@@ -148,6 +189,7 @@ void mouse_record_status_error(uint8_t status, uint8_t data) {
     g_status_err_count++;
     g_cycle = 0;
     g_expect_bat_id = false;
+    note_ps2_error();
     uint8_t b[2] = { status, data };
     record_raw_pkt(pit_uptime_ms(), 2, b, 0, INPUT_PKT_ERR_STATUS, 0, 0);
 }
@@ -178,6 +220,7 @@ void mouse_handle_byte(uint8_t byte) {
     if ((g_cycle > 0 || g_expect_bat_id) && g_last_byte_ms != 0 &&
         (now - g_last_byte_ms) > MOUSE_SYNC_GAP_MS) {
         g_resync_count++;
+        note_ps2_error();
         uint8_t saved[4] = { g_packet[0], g_packet[1], g_packet[2], g_packet[3] };
         record_raw_pkt(now, g_cycle > 0 ? g_cycle : 1, saved, 0, INPUT_PKT_ERR_RESYNC, 0, 0);
         g_cycle = 0;
@@ -193,6 +236,7 @@ void mouse_handle_byte(uint8_t byte) {
             g_bat_reset_count++;
             g_needs_reenable = true;
             g_cycle = 0;
+            note_ps2_error();
             record_raw_pkt(now, 2, bat, 0, INPUT_PKT_ERR_BAT, 0, 0);
             return;
         }
@@ -203,6 +247,7 @@ void mouse_handle_byte(uint8_t byte) {
         if (byte == 0xFAu) {
             /* Unexpected ACK byte from device (never a valid packet header). */
             g_ack_discard_count++;
+            note_ps2_error();
             record_raw_pkt(now, 1, &byte, 0, INPUT_PKT_ERR_ACK, 0, 0);
             return;
         }
@@ -214,6 +259,7 @@ void mouse_handle_byte(uint8_t byte) {
         /* Bit 3 of byte 0 is always 1 in standard 3-byte and 4-byte PS/2 packets. */
         if ((byte & 0x08u) == 0) {
             g_resync_count++;
+            note_ps2_error();
             record_raw_pkt(now, 1, &byte, 0, INPUT_PKT_ERR_RESYNC, 0, 0);
             return;
         }
@@ -234,6 +280,7 @@ void mouse_handle_byte(uint8_t byte) {
     /* Discard overflowed packets so corrupted counters never jump the cursor. */
     if (flags & 0xC0u) {
         g_overflow_count++;
+        note_ps2_error();
         record_raw_pkt(now, pkt_len, g_packet, 0, INPUT_PKT_ERR_OVERFLOW, 0, 0);
         return;
     }
@@ -245,11 +292,27 @@ void mouse_handle_byte(uint8_t byte) {
     /* Extra sanity guard against classic desynced -256 spikes. */
     if (dx == -256 || raw_dy == -256) {
         g_resync_count++;
+        note_ps2_error();
         record_raw_pkt(now, pkt_len, g_packet, 0, INPUT_PKT_ERR_SANITY, dx, dy);
         return;
     }
 
-    g_total_packets++;
+    /* Post-error quarantine: require 3 consecutive clean packets before moving/clicking. */
+    if (g_sync_good_needed > 0u) {
+        if (dx < -127 || dx > 127 || raw_dy < -127 || raw_dy > 127) {
+            g_resync_count++;
+            note_ps2_error();
+            record_raw_pkt(now, pkt_len, g_packet, 0, INPUT_PKT_ERR_SANITY, dx, dy);
+            return;
+        }
+        g_sync_good_needed--;
+        g_quarantine_drops++;
+        record_raw_pkt(now, pkt_len, g_packet, 0, INPUT_PKT_ERR_QUARANTINE, dx, dy);
+        return;
+    }
+
+    g_consec_errors = 0u;
+    g_ps2_valid_packets++;
     record_raw_pkt(now, pkt_len, g_packet, 1, 0, dx, dy);
     push_event((int32_t)dx, (int32_t)dy, (uint8_t)(flags & 0x07u));
 }
@@ -262,7 +325,7 @@ void mouse_inject_relative(int32_t dx, int32_t dy, uint8_t buttons) {
         (uint8_t)(dx & 0xFF),
         (uint8_t)(dy & 0xFF)
     };
-    g_total_packets++;
+    g_usb_packets++;
     record_raw_pkt(now, 3, b, 1, INPUT_PKT_ERR_USB, (int16_t)dx, (int16_t)dy);
     push_event(dx, dy, (uint8_t)(buttons & 0x07u));
 }
@@ -290,10 +353,18 @@ void mouse_get_diag(struct brunos_input_diag *out) {
     out->cycle             = g_cycle;
     out->buttons           = g_buttons;
     out->mouse_id          = g_mouse_id;
+    out->touchpad_type     = g_tp_type;
+    out->touchpad_info[0]  = g_tp_info[0];
+    out->touchpad_info[1]  = g_tp_info[1];
+    out->touchpad_info[2]  = g_tp_info[2];
+    strncpy(out->touchpad_name, g_tp_name, sizeof(out->touchpad_name) - 1);
+    out->touchpad_name[sizeof(out->touchpad_name) - 1] = '\0';
     out->mouse_x           = g_x;
     out->mouse_y           = g_y;
     out->total_bytes       = g_total_bytes;
-    out->total_packets     = g_total_packets;
+    out->total_packets     = g_ps2_valid_packets;
+    out->usb_packets       = g_usb_packets;
+    out->quarantine_drops  = g_quarantine_drops;
     out->resync_count      = g_resync_count;
     out->overflow_count    = g_overflow_count;
     out->status_err_count  = g_status_err_count;
