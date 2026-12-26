@@ -17,6 +17,8 @@ int64_t mkdir(const char *path);
 int64_t unlink(const char *path);
 int64_t rename(const char *old_path, const char *new_path);
 int64_t spawn(const char *path, const char *const *argv);
+int64_t spawn_stdio(const char *path, const char *const *argv, const int stdio_fds[3]);
+int64_t pipe(int fds[2], uint32_t flags);
 int64_t waitpid(uint64_t pid, int *status_out);
 int64_t sysinfo(struct brunos_sysinfo *info);
 int64_t reboot(void);

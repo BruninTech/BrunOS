@@ -43,7 +43,7 @@ USER_CRT0_OBJ := build/obj/user/libc/crt0.asm.o
 USER_TEST_NAMES := hello float_a float_b crash_div0 crash_kmem bad_syscall argv_echo fd_leak_crash fs_test gui_crash gui_hung
 USER_TEST_ELFS := $(patsubst %,build/user/tests/%.elf,$(USER_TEST_NAMES))
 
-USER_APP_NAMES := brunsh spin gui_demo gui_paint
+USER_APP_NAMES := brunsh spin gui_demo gui_paint terminal filemgr editor about
 USER_APP_ELFS := $(patsubst %,build/user/apps/%.elf,$(USER_APP_NAMES))
 
 INITRD_STATIC_FILES := $(shell find initrd -type f | sort)

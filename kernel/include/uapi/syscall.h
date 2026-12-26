@@ -26,11 +26,14 @@
 #define SYS_WIN_DESTROY 22
 #define SYS_WIN_PRESENT 23
 #define SYS_WIN_EVENT   24
+#define SYS_PIPE        25
+#define SYS_SPAWN_STDIO 26
 
 #define BRUNOS_ENOENT       2
 #define BRUNOS_ENOEXEC      8
 #define BRUNOS_EBADF        9
 #define BRUNOS_ECHILD       10
+#define BRUNOS_EAGAIN       11
 #define BRUNOS_ENOMEM       12
 #define BRUNOS_EACCES       13
 #define BRUNOS_EFAULT       14
@@ -42,6 +45,7 @@
 #define BRUNOS_EINVAL       22
 #define BRUNOS_EMFILE       24
 #define BRUNOS_EROFS        30
+#define BRUNOS_EPIPE        32
 #define BRUNOS_ENAMETOOLONG 36
 #define BRUNOS_ENOSYS       38
 #define BRUNOS_ENOTEMPTY    39

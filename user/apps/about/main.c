@@ -1,0 +1,103 @@
+#include <brunos/gui.h>
+#include <brunos/sysinfo.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <unistd.h>
+
+#define BG      0x001E293Bu
+#define HEADER  0x000078D7u
+#define CARD    0x000F172Au
+#define BORDER  0x00334155u
+#define ACCENT  0x0038BDF8u
+#define WHITE   0x00FFFFFFu
+#define FG      0x00E5E7EBu
+#define MUTED   0x0094A3B8u
+
+static void draw_about(const struct win_info *win) {
+    gfx_fill_rect(win, 0, 0, (int32_t)win->width, (int32_t)win->height, BG);
+
+    /* Flat Windows 8.1-styled header banner with 4-tile logo */
+    gfx_fill_rect(win, 0, 0, (int32_t)win->width, 64, HEADER);
+    gfx_fill_rect(win, 0, 64, (int32_t)win->width, 2, ACCENT);
+    gfx_fill_rect(win, 20, 14, 16, 16, WHITE);
+    gfx_fill_rect(win, 39, 14, 16, 16, 0x00B3E5FCu);
+    gfx_fill_rect(win, 20, 33, 16, 16, 0x0081D4FAu);
+    gfx_fill_rect(win, 39, 33, 16, 16, 0x00E1F5FEu);
+    gfx_draw_text(win, 72, 16, "BrunOS 64", WHITE, HEADER);
+    gfx_draw_text(win, 72, 36, "Hobby x86_64 OS written from scratch", 0x00E1F5FEu, HEADER);
+
+    /* System info card */
+    gfx_fill_rect(win, 16, 78, 388, 148, CARD);
+    gfx_draw_border(win, 16, 78, 388, 148, BORDER);
+
+    struct brunos_sysinfo info;
+    if (sysinfo(&info) == 0) {
+        uint64_t total_mib = (info.total_pages * info.page_size) / (1024ULL * 1024ULL);
+        uint64_t free_mib  = (info.free_pages * info.page_size) / (1024ULL * 1024ULL);
+        uint64_t used_mib  = total_mib - free_mib;
+        uint64_t secs      = info.uptime_ms / 1000ULL;
+        uint64_t mins      = secs / 60ULL;
+        uint64_t hrs       = mins / 60ULL;
+        char line[64];
+
+        gfx_draw_text(win, 28, 90,  "Architecture : x86_64 Long Mode (Ring 3)", FG, CARD);
+        snprintf(line, sizeof(line), "Bootloader   : %s", info.bootloader);
+        gfx_draw_text(win, 28, 110, line, FG, CARD);
+        snprintf(line, sizeof(line), "Display      : %lux%lux%u (PAT WC)",
+                 info.fb_width, info.fb_height, info.fb_bpp);
+        gfx_draw_text(win, 28, 130, line, FG, CARD);
+        snprintf(line, sizeof(line), "Memory       : %lu / %lu MiB used (%lu free)",
+                 used_mib, total_mib, free_mib);
+        gfx_draw_text(win, 28, 150, line, ACCENT, CARD);
+        snprintf(line, sizeof(line), "Keyboard     : %s (F2 to switch)",
+                 (info.kbd_layout == 0) ? "ABNT2" : "US");
+        gfx_draw_text(win, 28, 170, line, FG, CARD);
+        snprintf(line, sizeof(line), "Uptime       : %02lu:%02lu:%02lu  |  Threads: %lu",
+                 hrs, mins % 60ULL, secs % 60ULL, info.active_threads);
+        gfx_draw_text(win, 28, 190, line, MUTED, CARD);
+    }
+
+    /* OK button */
+    gfx_fill_rect(win, 314, 238, 90, 28, HEADER);
+    gfx_draw_text(win, 351, 244, "OK", WHITE, HEADER);
+    gfx_draw_text(win, 18, 244, "Milestone 11 - BrunOS Desktop", MUTED, BG);
+    gfx_draw_border(win, 0, 0, (int32_t)win->width, (int32_t)win->height, BORDER);
+}
+
+int main(void) {
+    struct win_info win;
+    if (win_create(290, 170, 420, 280, "About BrunOS 64", &win) < 0) {
+        return 1;
+    }
+
+    draw_about(&win);
+    (void)win_present(win.id, NULL);
+
+    uint64_t last_sec = 0;
+    for (;;) {
+        struct win_event ev;
+        int64_t r = win_wait_event(win.id, &ev, 250);
+        if (r < 0) break;
+        if (r == 1) {
+            if (ev.type == WIN_EV_CLOSE) break;
+            if (ev.type == WIN_EV_KEY_DOWN &&
+                (ev.keycode == KEY_ENTER || ev.keycode == KEY_ESC)) {
+                break;
+            }
+            if (ev.type == WIN_EV_MOUSE_DOWN && (ev.changed & MOUSE_BTN_LEFT) &&
+                ev.mouse_x >= 314 && ev.mouse_x < 404 &&
+                ev.mouse_y >= 238 && ev.mouse_y < 266) {
+                break;
+            }
+        }
+        struct brunos_sysinfo info;
+        if (sysinfo(&info) == 0 && (info.uptime_ms / 1000ULL) != last_sec) {
+            last_sec = info.uptime_ms / 1000ULL;
+            draw_about(&win);
+            (void)win_present(win.id, NULL);
+        }
+    }
+
+    (void)win_destroy(win.id);
+    return 0;
+}

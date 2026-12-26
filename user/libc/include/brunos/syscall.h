@@ -32,11 +32,14 @@
 #define SYS_WIN_DESTROY 22
 #define SYS_WIN_PRESENT 23
 #define SYS_WIN_EVENT   24
+#define SYS_PIPE        25
+#define SYS_SPAWN_STDIO 26
 
 #define BRUNOS_ENOENT       2
 #define BRUNOS_ENOEXEC      8
 #define BRUNOS_EBADF        9
 #define BRUNOS_ECHILD       10
+#define BRUNOS_EAGAIN       11
 #define BRUNOS_ENOMEM       12
 #define BRUNOS_EACCES       13
 #define BRUNOS_EFAULT       14
@@ -48,6 +51,7 @@
 #define BRUNOS_EINVAL       22
 #define BRUNOS_EMFILE       24
 #define BRUNOS_EROFS        30
+#define BRUNOS_EPIPE        32
 #define BRUNOS_ENAMETOOLONG 36
 #define BRUNOS_ENOSYS       38
 #define BRUNOS_ENOTEMPTY    39
@@ -182,6 +186,16 @@ static inline int64_t sys_win_present(uint32_t win_id, const struct win_rect *da
 
 static inline int64_t sys_win_event(uint32_t win_id, struct win_event *out, uint32_t wait_ms) {
     return syscall3(SYS_WIN_EVENT, (uint64_t)win_id, (uint64_t)(uintptr_t)out, (uint64_t)wait_ms);
+}
+
+static inline int64_t sys_pipe(int fds[2], uint32_t flags) {
+    return syscall2(SYS_PIPE, (uint64_t)(uintptr_t)fds, (uint64_t)flags);
+}
+
+static inline int64_t sys_spawn_stdio(const char *path, const char *const *argv,
+                                      const int stdio_fds[3]) {
+    return syscall3(SYS_SPAWN_STDIO, (uint64_t)(uintptr_t)path,
+                    (uint64_t)(uintptr_t)argv, (uint64_t)(uintptr_t)stdio_fds);
 }
 
 #endif

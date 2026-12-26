@@ -1,8 +1,8 @@
 # BrunOS 64 — Progress
 
 ## Current Status
-- **Milestone 10 complete and verified** (booted and tested on QEMU 11.1.4 SeaBIOS, 512 MB RAM).
-- Boots straight into the **BrunOS 64 GUI desktop** by default (`mode=gui`). `brunsh` is reachable via **Start Menu → `Switch to brunsh`** (`Alt+F1`) or boot entry 2 (`mode=shell`). Self-tests + PS/2 input dashboard live under boot entry 3 (`mode=test`).
+- **Milestone 11 complete and verified** (booted and tested under both KVM `-accel kvm -cpu host` and TCG `-accel tcg`, 512 MB RAM).
+- Boots straight into the **BrunOS 64 GUI desktop** by default (`mode=gui`) with desktop icons and Start Menu entries for **Terminal**, **File Manager**, **Text Editor**, and **About BrunOS**. `brunsh` is reachable via **Terminal**, **Start Menu → `Switch to brunsh`** (`Alt+F1`), or boot entry 2 (`mode=shell`). Self-tests + PS/2 input dashboard live under boot entry 3 (`mode=test`).
 
 ## Working
 - **Toolchain & Build System**
@@ -41,10 +41,36 @@
     - `mode=shell`: all `brunsh` commands, ABNT2 accents + backspace, arrows, history, Tab completion, `argv_echo`, `spin` + `Ctrl+C`, `reboot`.
     - `mode=gui`: overlapping windows, raise/focus, ABNT2 `olá` typed + key `UP` event, titlebar drag, minimize & restore via taskbar, `gui_crash.elf` (`#DE`) auto-cleanup, `gui_hung.elf` double-`X` force-close, Start Menu + `Reboot`, and **exact zero leaks**: `wins=0 pmm=126360/126360 heap_used=4640/4640 heap_free=256576/256576 open_files=0`.
     - Screenshots visually inspected: `m10_gui_desktop.png`, `m10_gui_drag.png`, `m10_gui_start.png`.
+- **Performance Optimization (Phase A, commit `842cfbe`, Verified)**
+  - Fast `rep movsq`/`movsb` `memcpy`, `rep stosq`/`stosb` `memset`, and 8-byte backward `memmove` in both `kernel/src/lib/string.c` and `user/libc/src/string.c`, plus 64-bit `rep stosq` `bb_fill_rect()` in `compositor.c`.
+  - Enabled PAT Write-Combining (`IA32_PAT` MSR `0x277` entries 1 & 5 = `0x01`) for the framebuffer (`VMM_FLAG_PWT` → `PAT=WC`).
+  - Defaulted `Makefile` and test scripts to `-accel kvm -cpu host` with automatic fallback to `-accel tcg`.
+  - Fixed real-hardware AMD/KVM `SYSRET` `#GP(0x18)` bug by setting `IA32_STAR[63:48] = 0x13` (so `SS = 0x1B` with RPL=3 instead of `0x18`).
+  - Full-screen redraw (`1024×768×32`, 20 frames) before → after:
+    - **TCG:** `147.4 ms/frame` (`531,411,255` cycles/frame) → **`20.4–22.3 ms/frame`** (`75–81M` cycles/frame)
+    - **KVM:** `1.2 ms/frame` (`4,446,437` cycles/frame) → **`0.3–0.4 ms/frame`** (`0.98–1.24M` cycles/frame, well under 16 ms target)
+- **Milestone 11 (Verified under KVM and TCG)**
+  - **Kernel Pipes / Mini-PTY (`kernel/include/fs/pipe.h`, `kernel/src/fs/pipe.c`, `vfs.c`, `elf.c`, `sched.c`, `syscall.c`)**:
+    - Refcounted 4 KiB ring-buffer pipes with `VFS_O_NONBLOCK`, `unlocked_io=true`, `pipe_dup_file()`, and `Ctrl+C` (`0x03`) foreground kill via `pipe_set_fg_pid()` / `thread_kill()`.
+    - Added `SYS_PIPE` (25), `SYS_SPAWN_STDIO` (26), `BRUNOS_EAGAIN` (11), `BRUNOS_EPIPE` (32), `vfs_alloc_file()`, `vfs_free_unlinked_file()`, `vfs_get_file()`, and `process_spawn_path_stdio()` without changing the M10 window API.
+  - **Responsive-App Close Handling (`kernel/src/gui/compositor.c`)**:
+    - Tracks `last_poll_ms` per window (initialized in `gui_win_create()`, updated in `gui_win_poll_event()`).
+    - Responsive apps waiting on a dialog (such as `Text Editor`'s `Unsaved changes!` prompt) are no longer auto-killed after `UNRESP_TIMEOUT_MS` and re-receive `WIN_EV_CLOSE` after `Cancel → Save → X`, while truly unresponsive apps (`gui_hung.elf`) still get force-closed after `1500 ms` or a second `X` click.
+  - **Desktop Icons, Start Menu & Ring 3 GUI Apps** (all using the M10 window API unchanged):
+    - **Terminal (`user/apps/terminal/main.c`)**: runs `/initrd/bin/brunsh.elf` over pipes, 200-line scrollback with scrollbar, `PageUp`/`PageDown`, VT100, ABNT2 accents, `Ctrl+C`.
+    - **File Manager (`user/apps/filemgr/main.c`)**: directory browsing, `Up`, `New Dir`, `New File`, `Rename`, `Delete`, `Open`, double-click opens folders or launches `editor.elf`.
+    - **Text Editor (`user/apps/editor/main.c`)**: `New`, `Open`, `Save`, `argv[1]` open, ABNT2 accents, unsaved-changes warning banner (`Save`/`Discard`/`Cancel`), centered button labels.
+    - **About (`user/apps/about/main.c`)**: system info dialog (`OK` button).
+    - Clean desktop startup with 4 desktop icons (`Terminal`, `Files`, `Editor`, `About`) and 6 Start Menu entries (`Terminal`, `File Manager`, `Text Editor`, `About BrunOS`, `Switch to brunsh`, `Reboot`).
+  - **Verification (`make && make test` under KVM + `QEMU_ACCEL="-accel tcg" ./scripts/test_gui.sh`)**:
+    - `mode=test` and `mode=shell` passed under KVM.
+    - `mode=gui` passed under **KVM** (`7 ms` for 20 frames, `0.3 ms/frame`, `993,627 cycles/frame`, exact zero leaks: `wins=0 pmm=126260/126260 heap_used=5088/5088 heap_free=256000/256000 open_files=0`).
+    - `mode=gui` passed under **TCG** (`409 ms` for 20 frames, `20.4 ms/frame`, `75,209,637 cycles/frame`, exact zero leaks: `wins=0 pmm=126257/126257 heap_used=5088/5088 heap_free=256000/256000 open_files=0`).
+    - Verified `Text Editor` (`id=3`) closes cleanly after `Cancel → Save → X` (not force-closed), `File Manager` creates/renames/deletes and opens `/tmp/nota.txt` in `Text Editor` (`id=5`), and `gui_crash.elf` (`#DE`) + `gui_hung.elf` (force-close) clean up cleanly.
+    - Screenshots visually inspected: `m11_desktop.png`, `m11_about.png`, `m11_terminal.png`, `m11_editor.png`, `m11_filemgr.png`, `m11_editor_reopened.png`.
 
 ## Broken / Notes
 - `DOOM.WAD` is present in the project root and excluded from git via `.gitignore`.
-- `kernel/src/lib/string.c` `memcpy` is byte-by-byte (`147.4 ms/frame` full-screen redraw under QEMU TCG); upgrading `memcpy` to 64-bit chunks / `rep movsq` is an easy win when optimizing for DOOM.
 
 ## Next
-- **Milestone 11**: GUI apps as userspace programs: terminal (runs `brunsh`), file manager, text editor, About window.
+- **Milestone 12 (DOOM)**: Search the web for `doomgeneric` (`DG_*` API, libc needs, WAD loading), write findings and porting plan in `docs/DOOM.md` first, then port `doomgeneric` as a Ring 3 GUI app and build a `DOOM` launcher GUI app in the Start Menu.

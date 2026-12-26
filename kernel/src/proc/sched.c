@@ -379,7 +379,8 @@ uint64_t thread_create_user(const char *name,
                             uint64_t user_rsp,
                             uint64_t brk_base,
                             uint64_t user_argc,
-                            uint64_t user_argv) {
+                            uint64_t user_argv,
+                            struct vfs_file *const stdio[3]) {
     if (space == NULL) {
         return UINT64_MAX;
     }
@@ -398,6 +399,13 @@ uint64_t thread_create_user(const char *name,
     t->brk_base = brk_base;
     t->brk_cur = brk_base;
     vfs_init_stdio(t->fds);
+    if (stdio != NULL) {
+        for (int i = 0; i < 3; i++) {
+            if (stdio[i] != NULL) {
+                t->fds[i] = stdio[i];
+            }
+        }
+    }
 
     uint64_t *sp = (uint64_t *)(uintptr_t)t->stack_top;
     *(--sp) = (uint64_t)(uintptr_t)user_thread_trampoline;

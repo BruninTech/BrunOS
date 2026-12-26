@@ -35,8 +35,14 @@
 #define START_BTN_W       84
 #define START_MENU_W      220
 #define START_MENU_ITEM_H 36
-#define START_MENU_ITEMS  4
+#define START_MENU_ITEMS  6
 #define START_MENU_H      (START_MENU_ITEMS * START_MENU_ITEM_H + 12)
+#define DESKTOP_ICON_CNT  4
+#define DESKTOP_ICON_X    20
+#define DESKTOP_ICON_Y0   24
+#define DESKTOP_ICON_W    72
+#define DESKTOP_ICON_H    72
+#define DESKTOP_ICON_STEP 86
 #define CLOCK_W           86
 #define LAYOUT_BADGE_W    58
 
@@ -112,6 +118,7 @@ struct gui_window {
     bool minimized;
     bool close_requested;
     uint64_t close_req_ms;
+    uint64_t last_poll_ms;
     bool kill_sent;
     char title[GUI_TITLE_MAX];
 
@@ -157,6 +164,9 @@ static uint32_t g_mouse_win_id = 0; /* window receiving mouse capture */
 
 static bool g_start_open = false;
 static int32_t g_menu_hover = -1;
+static int32_t g_selected_icon = -1;
+static int32_t g_last_icon_click = -1;
+static uint64_t g_last_icon_ms = 0;
 static uint32_t g_last_clock_sec = UINT32_MAX;
 
 static bool g_had_windows = false;
@@ -166,10 +176,26 @@ static size_t g_base_heap_used = 0;
 static size_t g_base_heap_free = 0;
 
 static const char *const g_menu_labels[START_MENU_ITEMS] = {
-    "BrunOS Monitor",
-    "Mini Paint",
+    "Terminal",
+    "File Manager",
+    "Text Editor",
+    "About BrunOS",
     "Switch to brunsh",
     "Reboot"
+};
+
+static const char *const g_icon_labels[DESKTOP_ICON_CNT] = {
+    "Terminal",
+    "Files",
+    "Editor",
+    "About"
+};
+
+static const char *const g_app_paths[DESKTOP_ICON_CNT] = {
+    "/initrd/bin/terminal.elf",
+    "/initrd/bin/filemgr.elf",
+    "/initrd/bin/editor.elf",
+    "/initrd/bin/about.elf"
 };
 
 static inline uint64_t align_up_page(uint64_t v) {
@@ -424,8 +450,69 @@ static void bb_draw_logo(int32_t lx, int32_t ly, int32_t s, struct g_rect clip) 
     bb_fill_rect((struct g_rect){ lx + s + 2, ly + s + 2, s, s }, COL_TILE_4, clip);
 }
 
+static struct g_rect desktop_icon_rect(int idx) {
+    return (struct g_rect){
+        DESKTOP_ICON_X,
+        DESKTOP_ICON_Y0 + idx * DESKTOP_ICON_STEP,
+        DESKTOP_ICON_W,
+        DESKTOP_ICON_H
+    };
+}
+
+static void bb_draw_desktop_icon(int idx, struct g_rect clip) {
+    struct g_rect r = desktop_icon_rect(idx);
+    struct g_rect iv;
+    if (!rect_intersect(r, clip, &iv)) {
+        return;
+    }
+
+    if (idx == g_selected_icon) {
+        bb_fill_rect(r, 0x001B436Bu, clip);
+        bb_fill_rect((struct g_rect){ r.x, r.y, r.w, 1 }, COL_BORDER_ACT, clip);
+        bb_fill_rect((struct g_rect){ r.x, r.y + r.h - 1, r.w, 1 }, COL_BORDER_ACT, clip);
+        bb_fill_rect((struct g_rect){ r.x, r.y, 1, r.h }, COL_BORDER_ACT, clip);
+        bb_fill_rect((struct g_rect){ r.x + r.w - 1, r.y, 1, r.h }, COL_BORDER_ACT, clip);
+    }
+
+    /* Original crisp 36x36 flat vector-style icons */
+    int32_t ix = r.x + 18;
+    int32_t iy = r.y + 8;
+    if (idx == 0) {
+        /* Terminal icon: dark slate screen + bright ">_" */
+        bb_fill_rect((struct g_rect){ ix, iy, 36, 32 }, 0x000B1220u, clip);
+        bb_fill_rect((struct g_rect){ ix, iy, 36, 6 }, 0x000078D7u, clip);
+        bb_draw_text(ix + 6, iy + 12, ">_", 0x004ADE80u, clip);
+    } else if (idx == 1) {
+        /* Files icon: flat amber folder */
+        bb_fill_rect((struct g_rect){ ix, iy + 2, 16, 6 }, 0x00FBBF24u, clip);
+        bb_fill_rect((struct g_rect){ ix, iy + 7, 36, 25 }, 0x00F59E0Bu, clip);
+        bb_fill_rect((struct g_rect){ ix + 2, iy + 11, 32, 3 }, 0x00FDE68Au, clip);
+    } else if (idx == 2) {
+        /* Editor icon: crisp white document with blue header & lines */
+        bb_fill_rect((struct g_rect){ ix + 3, iy, 30, 34 }, 0x00E5E7EBu, clip);
+        bb_fill_rect((struct g_rect){ ix + 3, iy, 30, 7 }, 0x000078D7u, clip);
+        bb_fill_rect((struct g_rect){ ix + 8, iy + 13, 20, 2 }, 0x00475569u, clip);
+        bb_fill_rect((struct g_rect){ ix + 8, iy + 19, 16, 2 }, 0x00475569u, clip);
+        bb_fill_rect((struct g_rect){ ix + 8, iy + 25, 20, 2 }, 0x00475569u, clip);
+    } else {
+        /* About icon: original 4-tile BrunOS logo */
+        bb_fill_rect((struct g_rect){ ix + 2,  iy + 1,  15, 15 }, COL_TILE_1, clip);
+        bb_fill_rect((struct g_rect){ ix + 19, iy + 1,  15, 15 }, COL_TILE_2, clip);
+        bb_fill_rect((struct g_rect){ ix + 2,  iy + 18, 15, 15 }, COL_TILE_3, clip);
+        bb_fill_rect((struct g_rect){ ix + 19, iy + 18, 15, 15 }, COL_TILE_4, clip);
+    }
+
+    const char *lbl = g_icon_labels[idx];
+    int32_t lw = (int32_t)strlen(lbl) * FONT_WIDTH;
+    int32_t lx = r.x + (r.w - lw) / 2;
+    bb_draw_text(lx, r.y + 48, lbl, COL_WHITE, clip);
+}
+
 static void bb_draw_desktop(struct g_rect clip) {
     bb_fill_rect(clip, COL_DESKTOP, clip);
+    for (int i = 0; i < DESKTOP_ICON_CNT; i++) {
+        bb_draw_desktop_icon(i, clip);
+    }
     /* Subtle geometric corner accent (flat Windows 8.1 look). */
     int32_t bx = g_sw - 180;
     int32_t by = g_sh - TASKBAR_H - 44;
@@ -571,7 +658,9 @@ static void bb_draw_start_menu(struct g_rect clip) {
         if (i == g_menu_hover) {
             bb_fill_rect(ir, COL_MENU_HOVER, clip);
         }
-        uint32_t dot_col = (i == 3) ? COL_CLOSE_BG : ((i == 2) ? 0x000D9488u : COL_TITLE_ACTIVE);
+        uint32_t dot_col = (i == 5) ? COL_CLOSE_BG :
+                           ((i == 4) ? 0x000D9488u :
+                           ((i == 1) ? 0x00F59E0Bu : COL_TITLE_ACTIVE));
         bb_fill_rect((struct g_rect){ ir.x + 12, ir.y + 11, 10, 10 }, dot_col, clip);
         bb_draw_text(ir.x + 32, ir.y + 9, g_menu_labels[i], COL_WHITE, clip);
     }
@@ -812,6 +901,7 @@ int64_t gui_win_create(uint64_t owner_tid, struct vmm_space *owner_space,
     w->ubuf = ubase;
     w->phys_pages = phys_pages;
     w->page_count = page_count;
+    w->last_poll_ms = pit_uptime_ms();
     strncpy(w->title, req->title, GUI_TITLE_MAX - 1);
     w->title[GUI_TITLE_MAX - 1] = '\0';
 
@@ -970,6 +1060,7 @@ int64_t gui_win_poll_event(uint64_t owner_tid, uint32_t win_id,
             spin_unlock_irqrestore(&g_gui_lock, irq);
             return -BRUNOS_EACCES;
         }
+        w->last_poll_ms = pit_uptime_ms();
         if (w->ev_tail != w->ev_head) {
             *out_ev = w->events[w->ev_tail];
             w->ev_tail = (w->ev_tail + 1u) & EV_QUEUE_MASK;
@@ -1071,19 +1162,42 @@ static void handle_mouse_click_locked(int32_t mx, int32_t my, uint8_t btns,
     struct gui_window *w = hit_test_window_locked(mx, my);
     if (w == NULL) {
         set_focus_locked(0);
+        int32_t old_sel = g_selected_icon;
+        g_selected_icon = -1;
+        for (int i = 0; i < DESKTOP_ICON_CNT; i++) {
+            struct g_rect ir = desktop_icon_rect(i);
+            if (point_in_rect(mx, my, ir)) {
+                uint64_t now = pit_uptime_ms();
+                g_selected_icon = i;
+                damage_rect_locked(ir);
+                if (old_sel == i || (g_last_icon_click == i && (now - g_last_icon_ms) < 500ULL)) {
+                    *out_menu_action = i;
+                    g_last_icon_click = -1;
+                } else {
+                    g_last_icon_click = i;
+                    g_last_icon_ms = now;
+                }
+                break;
+            }
+        }
+        if (old_sel >= 0 && old_sel != g_selected_icon) {
+            damage_rect_locked(desktop_icon_rect(old_sel));
+        }
         return;
     }
 
     raise_win_locked(w);
 
     if (point_in_rect(mx, my, win_close_btn_rect(w))) {
-        if (w->close_requested && !w->kill_sent) {
+        uint64_t now = pit_uptime_ms();
+        bool unresponsive = (now - w->last_poll_ms) >= 500ULL;
+        if (w->close_requested && !w->kill_sent && unresponsive) {
             w->kill_sent = true;
             *out_kill_pid = w->owner_tid;
             *out_kill_wid = w->id;
         } else {
             w->close_requested = true;
-            w->close_req_ms = pit_uptime_ms();
+            w->close_req_ms = now;
             struct win_event ev;
             memset(&ev, 0, sizeof(ev));
             ev.type = WIN_EV_CLOSE;
@@ -1124,13 +1238,11 @@ static void handle_mouse_click_locked(int32_t mx, int32_t my, uint8_t btns,
 }
 
 static void execute_menu_action(int action) {
-    if (action == 0) {
-        (void)process_spawn_path("/initrd/bin/gui_demo.elf", 0, NULL);
-    } else if (action == 1) {
-        (void)process_spawn_path("/initrd/bin/gui_paint.elf", 0, NULL);
-    } else if (action == 2) {
+    if (action >= 0 && action < DESKTOP_ICON_CNT) {
+        (void)process_spawn_path(g_app_paths[action], 0, NULL);
+    } else if (action == 4) {
         g_wants_shell = true;
-    } else if (action == 3) {
+    } else if (action == 5) {
         serial_puts("[SYS] Reboot requested\n");
         __asm__ volatile("cli");
         for (uint32_t i = 0; i < 100000u; i++) {
@@ -1317,7 +1429,8 @@ void gui_step(void) {
         for (uint32_t i = 0; i < GUI_MAX_WINDOWS; i++) {
             struct gui_window *w = &g_wins[i];
             if (w->used && w->close_requested && !w->kill_sent &&
-                (now_ms - w->close_req_ms) >= UNRESP_TIMEOUT_MS) {
+                (now_ms - w->close_req_ms) >= UNRESP_TIMEOUT_MS &&
+                (now_ms - w->last_poll_ms) >= UNRESP_TIMEOUT_MS) {
                 w->kill_sent = true;
                 if (kill_count < GUI_MAX_WINDOWS) {
                     kill_pids[kill_count] = w->owner_tid;

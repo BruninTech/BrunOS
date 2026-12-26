@@ -24,7 +24,8 @@ uint64_t thread_create_user(const char *name,
                             uint64_t user_rsp,
                             uint64_t brk_base,
                             uint64_t user_argc,
-                            uint64_t user_argv);
+                            uint64_t user_argv,
+                            struct vfs_file *const stdio[3]);
 void sched_start(void) __attribute__((noreturn));
 
 void thread_yield(void);

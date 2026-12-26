@@ -46,6 +46,14 @@ int64_t spawn(const char *path, const char *const *argv) {
     return sys_spawn(path, argv);
 }
 
+int64_t spawn_stdio(const char *path, const char *const *argv, const int stdio_fds[3]) {
+    return sys_spawn_stdio(path, argv, stdio_fds);
+}
+
+int64_t pipe(int fds[2], uint32_t flags) {
+    return sys_pipe(fds, flags);
+}
+
 int64_t waitpid(uint64_t pid, int *status_out) {
     return sys_wait(pid, status_out);
 }

@@ -260,6 +260,49 @@ void vfs_init_stdio(struct vfs_file **fds) {
     fds[2] = tty_stderr_file();
 }
 
+struct vfs_file *vfs_alloc_file(const struct vfs_fs_ops *ops, void *fs_data,
+                                void *node, uint32_t open_flags, uint32_t type) {
+    struct vfs_file *f = (struct vfs_file *)kmalloc(sizeof(struct vfs_file));
+    if (f == NULL) {
+        return NULL;
+    }
+    memset(f, 0, sizeof(*f));
+    f->ops = ops;
+    f->fs_data = fs_data;
+    f->node = node;
+    f->open_flags = open_flags;
+    f->type = type;
+    f->readonly = (ops != NULL) ? ops->readonly : false;
+    f->is_static = false;
+
+    uint64_t irq = spin_lock_irqsave(&g_vfs_lock);
+    g_open_files++;
+    spin_unlock_irqrestore(&g_vfs_lock, irq);
+    return f;
+}
+
+void vfs_free_unlinked_file(struct vfs_file *f) {
+    if (f == NULL) {
+        return;
+    }
+    uint64_t irq = spin_lock_irqsave(&g_vfs_lock);
+    if (g_open_files > 0) {
+        g_open_files--;
+    }
+    spin_unlock_irqrestore(&g_vfs_lock, irq);
+    kfree(f);
+}
+
+struct vfs_file *vfs_get_file(struct vfs_file **fds, int fd) {
+    if (fds == NULL || fd < 0 || fd >= (int)VFS_MAX_FDS) {
+        return NULL;
+    }
+    uint64_t irq = spin_lock_irqsave(&g_vfs_lock);
+    struct vfs_file *f = fds[fd];
+    spin_unlock_irqrestore(&g_vfs_lock, irq);
+    return f;
+}
+
 void vfs_init(const struct limine_module_response *mods) {
     memset(g_mounts, 0, sizeof(g_mounts));
     g_open_files = 0;

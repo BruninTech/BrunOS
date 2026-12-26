@@ -749,8 +749,6 @@ static void run_gui_mode(void) {
     gui_benchmark_full_redraw();
 
     serial_puts("[BrunOS 64] Booting into GUI desktop\n");
-    (void)process_spawn_path("/initrd/bin/gui_demo.elf", 0, NULL);
-    (void)process_spawn_path("/initrd/bin/gui_paint.elf", 0, NULL);
 
     while (!gui_wants_shell()) {
         gui_step();

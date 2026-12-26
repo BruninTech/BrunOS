@@ -8,6 +8,7 @@
 #include "drivers/pit.h"
 #include "drivers/serial.h"
 #include "drivers/tty.h"
+#include "fs/pipe.h"
 #include "fs/vfs.h"
 #include "gui/compositor.h"
 #include "lib/kprintf.h"
@@ -336,8 +337,15 @@ static int64_t sys_wait(uint64_t pid, int *user_status) {
         return -BRUNOS_EFAULT;
     }
 
+    struct vfs_file **fds = thread_current_fds();
+    struct vfs_file *stdin_f = (fds != NULL) ? fds[0] : NULL;
+    bool claimed_pipe = false;
     bool claimed_fg = false;
-    if (tty_get_fg_pid() == 0 && pid != 0) {
+
+    if (pipe_is_pipe(stdin_f) && pid != 0) {
+        pipe_set_fg_pid(stdin_f, pid);
+        claimed_pipe = true;
+    } else if (tty_get_fg_pid() == 0 && pid != 0) {
         tty_set_fg_pid(pid);
         claimed_fg = true;
     }
@@ -345,6 +353,9 @@ static int64_t sys_wait(uint64_t pid, int *user_status) {
     int status = 0;
     bool ok = thread_join_status(pid, &status);
 
+    if (claimed_pipe) {
+        pipe_set_fg_pid(stdin_f, 0);
+    }
     if (claimed_fg) {
         tty_set_fg_pid(0);
     }
@@ -459,6 +470,95 @@ static int64_t sys_win_present(uint32_t win_id, const struct win_rect *user_dama
     return gui_win_present(thread_current_id(), win_id, &krect);
 }
 
+static int64_t sys_pipe(int *user_fds, uint64_t flags) {
+    struct vmm_space *space = thread_current_space();
+    if (!vmm_validate_user_range(space, user_fds, sizeof(int) * 2u, true)) {
+        return -BRUNOS_EFAULT;
+    }
+    if ((flags & ~VFS_O_NONBLOCK) != 0) {
+        return -BRUNOS_EINVAL;
+    }
+    int kfds[2] = { -1, -1 };
+    int64_t rc = pipe_create_pair(thread_current_fds(), kfds, (uint32_t)flags);
+    if (rc < 0) {
+        return rc;
+    }
+    user_fds[0] = kfds[0];
+    user_fds[1] = kfds[1];
+    return 0;
+}
+
+static int64_t sys_spawn_stdio(const char *user_path, uint64_t user_argv,
+                               const int *user_stdio) {
+    struct vmm_space *space = thread_current_space();
+    char kpath[VFS_PATH_MAX];
+    int64_t len = copy_user_string(space, user_path, kpath, sizeof(kpath));
+    if (len < 0) {
+        return len;
+    }
+
+    int kstdio_fds[3] = { -1, -1, -1 };
+    if (user_stdio != NULL) {
+        if (!vmm_validate_user_range(space, user_stdio, sizeof(int) * 3u, false)) {
+            return -BRUNOS_EFAULT;
+        }
+        memcpy(kstdio_fds, user_stdio, sizeof(kstdio_fds));
+    }
+
+    struct vfs_file **cur_fds = thread_current_fds();
+    struct vfs_file *child_stdio[3] = { NULL, NULL, NULL };
+    for (int i = 0; i < 3; i++) {
+        if (kstdio_fds[i] >= 0) {
+            struct vfs_file *src = vfs_get_file(cur_fds, kstdio_fds[i]);
+            if (src == NULL || !pipe_is_pipe(src)) {
+                for (int j = 0; j < i; j++) {
+                    if (child_stdio[j]) {
+                        child_stdio[j]->ops->close(child_stdio[j]);
+                        vfs_free_unlinked_file(child_stdio[j]);
+                    }
+                }
+                return -BRUNOS_EBADF;
+            }
+            child_stdio[i] = pipe_dup_file(src);
+            if (child_stdio[i] == NULL) {
+                for (int j = 0; j < i; j++) {
+                    if (child_stdio[j]) {
+                        child_stdio[j]->ops->close(child_stdio[j]);
+                        vfs_free_unlinked_file(child_stdio[j]);
+                    }
+                }
+                return -BRUNOS_ENOMEM;
+            }
+        }
+    }
+
+    char **kargv = NULL;
+    int kargc = 0;
+    int64_t err = copy_user_argv(space, user_argv, &kargv, &kargc);
+    if (err < 0) {
+        for (int i = 0; i < 3; i++) {
+            if (child_stdio[i]) {
+                child_stdio[i]->ops->close(child_stdio[i]);
+                vfs_free_unlinked_file(child_stdio[i]);
+            }
+        }
+        return err;
+    }
+
+    int64_t rc = process_spawn_path_stdio(kpath, kargc, (const char *const *)kargv,
+                                          child_stdio);
+    free_kernel_argv(kargv, kargc);
+    if (rc < 0) {
+        for (int i = 0; i < 3; i++) {
+            if (child_stdio[i]) {
+                child_stdio[i]->ops->close(child_stdio[i]);
+                vfs_free_unlinked_file(child_stdio[i]);
+            }
+        }
+    }
+    return rc;
+}
+
 static int64_t sys_win_event(uint32_t win_id, struct win_event *user_ev, uint32_t wait_ms) {
     struct vmm_space *space = thread_current_space();
     if (!vmm_validate_user_range(space, user_ev, sizeof(*user_ev), true)) {
@@ -560,6 +660,13 @@ int64_t syscall_dispatch(struct syscall_frame *frame) {
         break;
     case SYS_WIN_EVENT:
         ret = sys_win_event((uint32_t)arg1, (struct win_event *)(uintptr_t)arg2, (uint32_t)arg3);
+        break;
+    case SYS_PIPE:
+        ret = sys_pipe((int *)(uintptr_t)arg1, arg2);
+        break;
+    case SYS_SPAWN_STDIO:
+        ret = sys_spawn_stdio((const char *)(uintptr_t)arg1, arg2,
+                              (const int *)(uintptr_t)arg3);
         break;
     default:
         ret = -BRUNOS_ENOSYS;

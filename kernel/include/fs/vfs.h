@@ -42,6 +42,10 @@ struct vfs_fs_ops {
 
 void vfs_init(const struct limine_module_response *mods);
 void vfs_init_stdio(struct vfs_file **fds);
+struct vfs_file *vfs_alloc_file(const struct vfs_fs_ops *ops, void *fs_data,
+                                void *node, uint32_t open_flags, uint32_t type);
+void vfs_free_unlinked_file(struct vfs_file *f);
+struct vfs_file *vfs_get_file(struct vfs_file **fds, int fd);
 
 int64_t vfs_open(struct vfs_file **fds, const char *path, uint32_t flags);
 int64_t vfs_read(struct vfs_file **fds, int fd, void *buf, size_t len);

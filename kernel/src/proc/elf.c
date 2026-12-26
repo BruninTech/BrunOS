@@ -127,8 +127,9 @@ static bool setup_user_argv(struct vmm_space *space, uint64_t stack_base,
     return true;
 }
 
-uint64_t process_spawn_elf_argv(const char *name, const void *elf_data, size_t elf_size,
-                                int argc, const char *const *argv) {
+uint64_t process_spawn_elf_argv_stdio(const char *name, const void *elf_data, size_t elf_size,
+                                      int argc, const char *const *argv,
+                                      struct vfs_file *const stdio[3]) {
     if (elf_data == NULL || elf_size < sizeof(struct elf64_ehdr)) {
         kprintf("[ELF] '%s': invalid buffer or truncated header\n", name);
         return UINT64_MAX;
@@ -266,13 +267,18 @@ uint64_t process_spawn_elf_argv(const char *name, const void *elf_data, size_t e
     }
 
     uint64_t tid = thread_create_user(name, space, eh->e_entry, user_rsp, brk_base,
-                                      user_argc, user_argv);
+                                      user_argc, user_argv, stdio);
     if (tid == UINT64_MAX) {
         vmm_destroy_space(space);
         return UINT64_MAX;
     }
 
     return tid;
+}
+
+uint64_t process_spawn_elf_argv(const char *name, const void *elf_data, size_t elf_size,
+                                int argc, const char *const *argv) {
+    return process_spawn_elf_argv_stdio(name, elf_data, elf_size, argc, argv, NULL);
 }
 
 uint64_t process_spawn_elf(const char *name, const void *elf_data, size_t elf_size) {
@@ -289,7 +295,8 @@ static const char *path_basename(const char *path) {
     return base;
 }
 
-int64_t process_spawn_path(const char *path, int argc, const char *const *argv) {
+int64_t process_spawn_path_stdio(const char *path, int argc, const char *const *argv,
+                                 struct vfs_file *const stdio[3]) {
     if (path == NULL) {
         return -BRUNOS_EINVAL;
     }
@@ -337,11 +344,16 @@ int64_t process_spawn_path(const char *path, int argc, const char *const *argv) 
     int eff_argc = (argc > 0 && argv != NULL) ? argc : 1;
     const char *const *eff_argv = (argc > 0 && argv != NULL) ? argv : default_argv;
 
-    uint64_t tid = process_spawn_elf_argv(path_basename(path), buf, total, eff_argc, eff_argv);
+    uint64_t tid = process_spawn_elf_argv_stdio(path_basename(path), buf, total,
+                                                eff_argc, eff_argv, stdio);
     kfree(buf);
 
     if (tid == UINT64_MAX) {
         return -BRUNOS_ENOEXEC;
     }
     return (int64_t)tid;
+}
+
+int64_t process_spawn_path(const char *path, int argc, const char *const *argv) {
+    return process_spawn_path_stdio(path, argc, argv, NULL);
 }

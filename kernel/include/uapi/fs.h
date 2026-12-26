@@ -9,7 +9,8 @@
 #define VFS_O_ACCMODE 3u
 #define VFS_O_CREAT   4u
 #define VFS_O_TRUNC   8u
-#define VFS_O_APPEND  16u
+#define VFS_O_APPEND   16u
+#define VFS_O_NONBLOCK 32u
 
 #define VFS_SEEK_SET 0
 #define VFS_SEEK_CUR 1
