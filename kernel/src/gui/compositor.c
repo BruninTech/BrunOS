@@ -38,9 +38,9 @@
 #define START_BTN_W       84
 #define START_MENU_W      220
 #define START_MENU_ITEM_H 36
-#define START_MENU_ITEMS  7
+#define START_MENU_ITEMS  8
 #define START_MENU_H      (START_MENU_ITEMS * START_MENU_ITEM_H + 12)
-#define DESKTOP_ICON_CNT  5
+#define DESKTOP_ICON_CNT  6
 #define DESKTOP_ICON_X    20
 #define DESKTOP_ICON_Y0   24
 #define DESKTOP_ICON_W    72
@@ -197,6 +197,7 @@ static const char *const g_menu_labels[START_MENU_ITEMS] = {
     "Text Editor",
     "About BrunOS",
     "DOOM",
+    "Music Player",
     "Switch to brunsh",
     "Reboot"
 };
@@ -206,7 +207,8 @@ static const char *const g_icon_labels[DESKTOP_ICON_CNT] = {
     "Files",
     "Editor",
     "About",
-    "DOOM"
+    "DOOM",
+    "Music"
 };
 
 static const char *const g_app_paths[DESKTOP_ICON_CNT] = {
@@ -214,7 +216,8 @@ static const char *const g_app_paths[DESKTOP_ICON_CNT] = {
     "/initrd/bin/filemgr.elf",
     "/initrd/bin/editor.elf",
     "/initrd/bin/about.elf",
-    "/initrd/bin/doom_launcher.elf"
+    "/initrd/bin/doom_launcher.elf",
+    "/initrd/bin/music.elf"
 };
 
 static inline uint64_t align_up_page(uint64_t v) {
@@ -540,7 +543,7 @@ static void bb_draw_desktop_icon(int idx, struct g_rect clip) {
         bb_fill_rect((struct g_rect){ ix + 19, iy + 1,  15, 15 }, COL_TILE_2, clip);
         bb_fill_rect((struct g_rect){ ix + 2,  iy + 18, 15, 15 }, COL_TILE_3, clip);
         bb_fill_rect((struct g_rect){ ix + 19, iy + 18, 15, 15 }, COL_TILE_4, clip);
-    } else {
+    } else if (idx == 4) {
         /* DOOM icon: flat crimson shield with stylized amber visor/skull */
         bb_fill_rect((struct g_rect){ ix + 1,  iy,      34, 34 }, 0x00991B1Bu, clip);
         bb_fill_rect((struct g_rect){ ix + 3,  iy + 2,  30, 30 }, 0x00DC2626u, clip);
@@ -549,6 +552,15 @@ static void bb_draw_desktop_icon(int idx, struct g_rect clip) {
         bb_fill_rect((struct g_rect){ ix + 21, iy + 9,  6,  4  }, 0x00111827u, clip);
         bb_fill_rect((struct g_rect){ ix + 11, iy + 19, 14, 9  }, 0x00111827u, clip);
         bb_fill_rect((struct g_rect){ ix + 14, iy + 22, 8,  4  }, 0x00F59E0Bu, clip);
+    } else {
+        /* Music Player icon: teal badge with crisp white beamed eighth notes */
+        bb_fill_rect((struct g_rect){ ix + 1,  iy,      34, 34 }, 0x000F766Eu, clip);
+        bb_fill_rect((struct g_rect){ ix + 3,  iy + 2,  30, 30 }, 0x0014B8A6u, clip);
+        bb_fill_rect((struct g_rect){ ix + 13, iy + 7,  14, 4  }, COL_WHITE, clip);
+        bb_fill_rect((struct g_rect){ ix + 13, iy + 10, 3,  16 }, COL_WHITE, clip);
+        bb_fill_rect((struct g_rect){ ix + 24, iy + 10, 3,  14 }, COL_WHITE, clip);
+        bb_fill_rect((struct g_rect){ ix + 8,  iy + 22, 8,  6  }, COL_WHITE, clip);
+        bb_fill_rect((struct g_rect){ ix + 19, iy + 20, 8,  6  }, COL_WHITE, clip);
     }
 
     const char *lbl = g_icon_labels[idx];
@@ -719,10 +731,11 @@ static void bb_draw_start_menu(struct g_rect clip) {
         if (i == g_menu_hover) {
             bb_fill_rect(ir, COL_MENU_HOVER, clip);
         }
-        uint32_t dot_col = (i == 6) ? COL_CLOSE_BG :
-                           ((i == 5) ? 0x000D9488u :
+        uint32_t dot_col = (i == 7) ? COL_CLOSE_BG :
+                           ((i == 6) ? 0x000D9488u :
+                           ((i == 5) ? 0x0014B8A6u :
                            ((i == 4) ? 0x00DC2626u :
-                           ((i == 1) ? 0x00F59E0Bu : COL_TITLE_ACTIVE)));
+                           ((i == 1) ? 0x00F59E0Bu : COL_TITLE_ACTIVE))));
         bb_fill_rect((struct g_rect){ ir.x + 12, ir.y + 11, 10, 10 }, dot_col, clip);
         bb_draw_text(ir.x + 32, ir.y + 9, g_menu_labels[i], COL_WHITE, clip);
     }
@@ -1508,9 +1521,9 @@ static void execute_menu_action(int action) {
         (void)process_spawn_path("/initrd/bin/wallpaper.elf", 0, NULL);
     } else if (action >= 0 && action < DESKTOP_ICON_CNT) {
         (void)process_spawn_path(g_app_paths[action], 0, NULL);
-    } else if (action == 5) {
-        g_wants_shell = true;
     } else if (action == 6) {
+        g_wants_shell = true;
+    } else if (action == 7) {
         serial_puts("[SYS] Reboot requested\n");
         __asm__ volatile("cli");
         for (uint32_t i = 0; i < 100000u; i++) {

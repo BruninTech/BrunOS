@@ -41,7 +41,7 @@ USER_LIBC_SRCS := $(shell find user/libc/src -type f -name '*.c' | sort)
 USER_LIBC_OBJS := $(patsubst user/libc/src/%.c,build/obj/user/libc/%.o,$(USER_LIBC_SRCS))
 USER_CRT0_OBJ := build/obj/user/libc/crt0.asm.o
 
-USER_TEST_NAMES := hello float_a float_b crash_div0 crash_kmem bad_syscall argv_echo fd_leak_crash fs_test gui_crash gui_hung stdin_echo
+USER_TEST_NAMES := hello float_a float_b crash_div0 crash_kmem bad_syscall argv_echo fd_leak_crash fs_test gui_crash gui_hung stdin_echo audio_mix_test
 USER_TEST_ELFS := $(patsubst %,build/user/tests/%.elf,$(USER_TEST_NAMES))
 
 USER_APP_NAMES := brunsh spin gui_demo gui_paint terminal filemgr editor about doom_launcher
@@ -59,7 +59,18 @@ DOOM_SRC_NAMES := dummy am_map doomdef doomstat dstrings d_event d_items d_iwad 
 DOOM_OBJS := $(patsubst %,build/obj/doom/%.o,$(DOOM_SRC_NAMES))
 DOOM_PORT_OBJ := build/obj/user/apps/doom/doomgeneric_brunos.o
 DOOM_KEYMAP_OBJ := build/obj/user/apps/doom/keymap.o
+DOOM_SOUND_OBJ := build/obj/user/apps/doom/sound_brunos.o
 DOOM_ELF := build/user/apps/doom.elf
+
+MUSIC_MAIN_OBJ := build/obj/user/apps/music/main.o
+MUSIC_MP3_OBJ := build/obj/user/apps/music/mp3_impl.o
+MUSIC_ELF := build/user/apps/music.elf
+
+MINIMP3_CFLAGS := --target=x86_64-elf -std=gnu11 -g -O2 \
+                  -ffreestanding -fno-stack-protector -fno-stack-check -fno-lto -fno-PIC \
+                  -m64 -march=x86-64 -msse -msse2 -mno-red-zone \
+                  -Wall -Wno-unused -Wno-sign-compare -Wno-shift-negative-value \
+                  -Iuser/libc/include -Ivendor/minimp3
 
 WALLPAPER_MAIN_OBJ := build/obj/user/apps/wallpaper/main.o
 WALLPAPER_STB_OBJ := build/obj/user/apps/wallpaper/stb_impl.o
@@ -79,12 +90,12 @@ DOOM_CFLAGS := --target=x86_64-elf -std=gnu11 -g -O2 \
                -Wno-implicit-fallthrough -Wno-cast-align -Wno-deprecated-declarations \
                -Wno-tautological-compare -Wno-strict-aliasing -Wno-parentheses \
                -Wno-incompatible-pointer-types-discards-qualifiers \
-               -D__BRUNOS__ -DDOOMGENERIC_RESX=320 -DDOOMGENERIC_RESY=200 \
+               -D__BRUNOS__ -DFEATURE_SOUND -DDOOMGENERIC_RESX=320 -DDOOMGENERIC_RESY=200 \
                -Iuser/libc/include -Ivendor/doomgeneric
 
 INITRD_STATIC_FILES := $(shell find initrd -type f | sort)
 
-.PHONY: all run debug test clean
+.PHONY: all run debug test clean add-music
 
 all: $(ISO)
 
@@ -139,9 +150,25 @@ $(DOOM_KEYMAP_OBJ): user/apps/doom/keymap.c
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-$(DOOM_ELF): $(DOOM_PORT_OBJ) $(DOOM_KEYMAP_OBJ) $(DOOM_OBJS) $(USER_CRT0_OBJ) $(USER_LIBC_OBJS) user/linker.ld
+$(DOOM_SOUND_OBJ): user/apps/doom/sound_brunos.c
 	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) $(USER_CRT0_OBJ) $(DOOM_PORT_OBJ) $(DOOM_KEYMAP_OBJ) $(DOOM_OBJS) $(USER_LIBC_OBJS) -o $@
+	$(CC) $(USER_CFLAGS) -D__BRUNOS__ -DFEATURE_SOUND -Ivendor/doomgeneric -c $< -o $@
+
+$(DOOM_ELF): $(DOOM_PORT_OBJ) $(DOOM_KEYMAP_OBJ) $(DOOM_SOUND_OBJ) $(DOOM_OBJS) $(USER_CRT0_OBJ) $(USER_LIBC_OBJS) user/linker.ld
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) $(USER_CRT0_OBJ) $(DOOM_PORT_OBJ) $(DOOM_KEYMAP_OBJ) $(DOOM_SOUND_OBJ) $(DOOM_OBJS) $(USER_LIBC_OBJS) -o $@
+
+$(MUSIC_MP3_OBJ): user/apps/music/mp3_impl.c vendor/minimp3/minimp3.h
+	@mkdir -p $(dir $@)
+	$(CC) $(MINIMP3_CFLAGS) -c $< -o $@
+
+$(MUSIC_MAIN_OBJ): user/apps/music/main.c vendor/minimp3/minimp3.h
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -Ivendor/minimp3 -c $< -o $@
+
+$(MUSIC_ELF): $(MUSIC_MAIN_OBJ) $(MUSIC_MP3_OBJ) $(USER_CRT0_OBJ) $(USER_LIBC_OBJS) user/linker.ld
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) $(USER_CRT0_OBJ) $(MUSIC_MAIN_OBJ) $(MUSIC_MP3_OBJ) $(USER_LIBC_OBJS) -o $@
 
 $(WALLPAPER_STB_OBJ): user/apps/wallpaper/stb_impl.c vendor/stb/stb_image.h
 	@mkdir -p $(dir $@)
@@ -155,11 +182,11 @@ $(WALLPAPER_ELF): $(WALLPAPER_MAIN_OBJ) $(WALLPAPER_STB_OBJ) $(USER_CRT0_OBJ) $(
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) $(USER_CRT0_OBJ) $(WALLPAPER_MAIN_OBJ) $(WALLPAPER_STB_OBJ) $(USER_LIBC_OBJS) -o $@
 
-$(INITRD_TAR): $(USER_TEST_ELFS) $(USER_APP_ELFS) $(DOOM_ELF) $(WALLPAPER_ELF) $(INITRD_STATIC_FILES)
+$(INITRD_TAR): $(USER_TEST_ELFS) $(USER_APP_ELFS) $(DOOM_ELF) $(WALLPAPER_ELF) $(MUSIC_ELF) $(INITRD_STATIC_FILES)
 	rm -rf $(INITRD_ROOT)
 	mkdir -p $(INITRD_ROOT)/bin $(INITRD_ROOT)/tests
 	cp -r initrd/. $(INITRD_ROOT)/
-	cp $(USER_APP_ELFS) $(DOOM_ELF) $(WALLPAPER_ELF) $(INITRD_ROOT)/bin/
+	cp $(USER_APP_ELFS) $(DOOM_ELF) $(WALLPAPER_ELF) $(MUSIC_ELF) $(INITRD_ROOT)/bin/
 	cp $(USER_TEST_ELFS) $(INITRD_ROOT)/tests/
 	tar --format=ustar -cf $(INITRD_TAR) -C $(INITRD_ROOT) .
 
@@ -216,18 +243,23 @@ $(TEST_ISO): $(ISO)
 	$(LIMINE_TOOL) bios-install $(TEST_ISO)
 
 QEMU_ACCEL ?= $(shell if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then echo "-accel kvm -cpu host"; else echo "-accel tcg"; fi)
+QEMU_AUDIO ?= $(shell ./scripts/qemu_audio_flags.sh)
+
+add-music:
+	@if [ -z "$(SONGS)" ]; then echo "Usage: make add-music SONGS=\"file1.mp3 file2.wav\"" >&2; exit 1; fi
+	DISK_IMG=$(DISK_IMG) ./scripts/add_music.sh $(SONGS)
 
 run: $(ISO)
 	./scripts/ensure_disk.sh $(DISK_IMG)
 	qemu-system-x86_64 $(QEMU_ACCEL) -m 512M -cdrom $(ISO) \
 		-drive file=$(DISK_IMG),format=raw,if=ide,index=0,media=disk \
-		-boot d -serial stdio -no-reboot
+		$(QEMU_AUDIO) -boot d -serial stdio -no-reboot
 
 debug: $(ISO)
 	./scripts/ensure_disk.sh $(DISK_IMG)
 	qemu-system-x86_64 -m 512M -cdrom $(ISO) \
 		-drive file=$(DISK_IMG),format=raw,if=ide,index=0,media=disk \
-		-boot d -serial stdio -d int,cpu_reset -no-reboot -no-shutdown -s -S
+		$(QEMU_AUDIO) -boot d -serial stdio -d int,cpu_reset -no-reboot -no-shutdown -s -S
 
 test: $(ISO) $(SHELL_ISO) $(TEST_ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ISO=$(TEST_ISO) ./scripts/test_qemu.sh
@@ -238,6 +270,7 @@ test: $(ISO) $(SHELL_ISO) $(TEST_ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_nested_shell.sh $(ISO) $(SHELL_ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_doom.sh $(ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_wallpaper.sh $(ISO)
+	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_audio.sh $(ISO) $(SHELL_ISO)
 
 clean:
 	rm -rf build serial.log /tmp/brunos-mon.sock

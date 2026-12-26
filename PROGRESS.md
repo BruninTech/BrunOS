@@ -1,8 +1,8 @@
 # BrunOS 64 — Progress
 
 ## Current Status
-- **All 12 milestones complete and verified!** (**Milestone 12: DOOM** booted, played, saved, loaded, and verified under KVM `-accel kvm -cpu host`, 512 MB RAM; full `make test` passed across all 4 suites.)
-- Boots straight into the **BrunOS 64 GUI desktop** by default (`mode=gui`) with desktop icons and Start Menu entries for **Terminal**, **File Manager**, **Text Editor**, **About BrunOS**, and **DOOM**. `brunsh` is reachable via **Terminal**, **Start Menu → `Switch to brunsh`** (`Alt+F1`), or boot entry 2 (`mode=shell`). Self-tests + PS/2 input dashboard live under boot entry 3 (`mode=test`).
+- **All 12 milestones complete and verified!** (**Milestone 12: DOOM** booted, played, saved, loaded, and verified under KVM `-accel kvm -cpu host`, 512 MB RAM; plus persistent storage, desktop switching, wallpapers, nested `brunsh` bugfix, and full AC97 sound subsystem. Full `make test` passed across all 9 suites.)
+- Boots straight into the **BrunOS 64 GUI desktop** by default (`mode=gui`) with desktop icons and Start Menu entries for **Terminal**, **File Manager**, **Text Editor**, **About BrunOS**, **DOOM**, and **Music Player**. `brunsh` is reachable via **Terminal**, **Start Menu → `Switch to brunsh`** (`Alt+F1`), or boot entry 2 (`mode=shell`). Self-tests + PS/2 input dashboard live under boot entry 3 (`mode=test`).
 
 ## Working
 - **Toolchain & Build System**
@@ -11,7 +11,7 @@
     - `build/brunos64.iso` (default entry 1: `mode=gui`)
     - `build/brunos64-shell.iso` (entry 2: `mode=shell`)
     - `build/brunos64-test.iso` (entry 3: `mode=test`)
-  - `make test` runs all 8 suites: `test_qemu.sh` (`mode=test`), `test_brunsh.sh` (`mode=shell`), `test_disk.sh` (ATA + FAT32 LFN persistence + `fsck.fat`), `test_gui.sh` (`mode=gui`), `test_desktop_switch.sh` (Part 2 desktop round-trip + easter egg), `test_nested_shell.sh` (nested `brunsh`, `stdin_echo`, `Ctrl+C`/`SIGINT`, `exit`), `test_doom.sh` (`mode=gui`, DOOM), and `test_wallpaper.sh` (Part 3 wallpapers, PNG/JPEG/BMP, `wall.png`, reboot cache restore, `fsck.fat`).
+  - `make test` runs all 9 suites: `test_qemu.sh` (`mode=test`), `test_brunsh.sh` (`mode=shell`), `test_disk.sh` (ATA + FAT32 LFN persistence + `fsck.fat`), `test_gui.sh` (`mode=gui`), `test_desktop_switch.sh` (Part 2 desktop round-trip + easter egg), `test_nested_shell.sh` (nested `brunsh`, `stdin_echo`, `Ctrl+C`/`SIGINT`, `exit`), `test_doom.sh` (`mode=gui`, DOOM), `test_wallpaper.sh` (Part 3 wallpapers, PNG/JPEG/BMP, `wall.png`, reboot cache restore, `fsck.fat`), and `test_audio.sh` (AC97 mixer WAV FFT, `add_music.sh`, Music Player WAV/MP3/minimize, DOOM SFX, `fsck.fat`, `-audiodev none`).
 - **Milestones 1–9 (Verified)**
   - Legacy BIOS + Limine 12.12.0 (base rev 6), COM1 serial, dynamic framebuffer (`1024x768x32`), 8×16 font (ASCII + Latin-1 ABNT2 glyphs), `kprintf`/`ksnprintf`.
   - GDT + TSS (`IST1` for `#DF`), IDT, BSOD panic screen (`gui_force_unlock()` added so panic screens always render over GUI).
@@ -126,10 +126,35 @@
   - **Root causes fixed**: `sys_spawn()` previously dropped parent pipe stdio (sending nested `brunsh` / stdin-reading apps to unpolled `tty_stdin` + COM1 serial); `sys_wait()` clobbered nested `fg_pid` in both `pipe` and `tty`; `brunsh` `read_byte()` spun forever on pipe EOF and lacked an `exit` command; `run_shell_mode()` ignored shell exit; Terminal killed child before closing `to_child[1]`; `Ctrl+C` at a nested `brunsh` prompt killed the nested shell instead of printing `^C`.
   - **Fix**: `sys_spawn()` duplicates pipe `fds[0..2]` for children; `pipe_swap_fg_pid`/`pipe_restore_fg_pid` and `tty_swap_fg_pid`/`tty_restore_fg_pid` preserve nested foreground ownership; added `SYS_SIGINT_IGNORE` (29) + per-thread `ignore_sigint` flag (enabled by `brunsh`, keeping `Ctrl+C` fatal to `spin`/`stdin_echo`); added `exit [code]` builtin, EOF exit in `brunsh`, `thread_try_join_status()` handling in `run_shell_mode()` (returns to GUI if initialized, respawns shell in standalone `mode=shell`), and proper Terminal close order.
   - **Regression test**: Added `user/tests/stdin_echo.c` and `scripts/test_nested_shell.sh` covering both GUI Terminal and text mode. Verified screenshot `bugfix_nested_term.png`, exact zero leaks (`pmm=125248/125248 heap_used=5536/5536 heap_free=255424/255424 open_files=0`), and all 8 suites in `make test` green.
+- **Sound Subsystem: AC97 Driver, Kernel Mixer, DOOM SFX & Music Player (Verified)**
+  - **PCI & Intel ICH AC97 Driver (`kernel/include/arch/io.h`, `kernel/include/drivers/pci.h`, `kernel/src/drivers/pci.c`, `kernel/include/drivers/ac97.h`, `kernel/src/drivers/ac97.c`)**:
+    - Added 32-bit `outl`/`inl` port I/O and PCI config space probing (`0xCF8`/`0xCFC`).
+    - Probes Intel ICH AC97 (`0x8086:0x2415`), performs cold reset, codec unmute, and VRA 48 kHz setup, with a 32-entry BDL and 32 single-page (`4096 B` = 1024 stereo frames = 21.33 ms) DMA buffers (`< 4 GiB`), IRQ handler acking `PO_SR`, 4-buffer prefill, and DCH underrun recovery.
+  - **Kernel Mixer & Userspace Audio API (`kernel/include/uapi/audio.h`, `kernel/include/audio/mixer.h`, `kernel/src/audio/mixer.c`, `user/libc/include/brunos/audio.h`, `user/libc/src/audio.c`, `syscall.h`, `syscall.c`, `sched.c`, `main.c`)**:
+    - Added `SYS_AUDIO_OPEN` (30), `SYS_AUDIO_WRITE` (31), `SYS_AUDIO_CTL` (32), and `SYS_AUDIO_CLOSE` (33).
+    - Mixes up to 8 simultaneous streams using 16384-frame (64 KiB, ~341 ms) per-stream ring buffers, 16.16 linear-interpolation resampling to 48 kHz, master and per-stream volume, pause/flush/get_queued controls, and an `"audio_mixer"` kernel thread (5 ms loop, started only when AC97 is present).
+    - `thread_exit_with_status()` calls `audio_cleanup_process()` so streams are automatically released on exit or crash.
+  - **DOOM Sound Effects (`user/apps/doom/sound_brunos.c`, `user/apps/doom/doomgeneric_brunos.c`, `user/apps/doom_launcher/main.c`, `vendor/doomgeneric/i_sound.c`, `Makefile`)**:
+    - Enabled `-DFEATURE_SOUND` (music kept disabled) with a 16-channel `DG_sound_module` mixing DMX format-3 lumps at 22,050 Hz stereo S16LE with panning, pitch conversion, and graceful silent fallback when AC97 is absent.
+    - Added **SFX Vol** row (`-`, bar, `+`, default `80%`, saved in `/disk/doom/launcher.cfg`) to the DOOM launcher, passing `--sfx-vol` to `doom.elf`.
+  - **Music Player App (`user/apps/music/mp3_impl.c`, `user/apps/music/main.c`, `compositor.c`, `vendor/minimp3/minimp3.h`)**:
+    - Vendored `minimp3.h` (**CC0 1.0 Universal / Public Domain**, `http://creativecommons.org/publicdomain/zero/1.0/`).
+    - Added desktop icon 5 (`Music`) and Start Menu item 5 (`Music Player`), shifting `Switch to brunsh` to 6 and `Reboot` to 7 (updated `test_gui.sh` and `test_doom.sh` Y coordinates accordingly).
+    - Browses `/disk/Music`, plays streaming WAV (8/16-bit PCM mono/stereo) and MP3 (ID3v2 skip + frame scan for duration/seek), supports Play/Pause/Stop/Prev/Next/Seek/Volume/auto-advance, and **keeps playing while minimized** using a pending PCM drain buffer and `TARGET_QUEUE_FRAMES = 12288`.
+  - **Host Audio, Song Import & Git Ignore (`scripts/qemu_audio_flags.sh`, `scripts/add_music.sh`, `Makefile`, `.gitignore`)**:
+    - `make run`/`make debug` auto-detect PipeWire (`-audiodev pipewire,id=audio0 -device AC97,audiodev=audio0`) and fall back to `-audiodev none` when audio is unavailable.
+    - `make add-music SONGS="..."` (via `scripts/add_music.sh`) copies `.mp3`/`.wav` files into `/disk/Music` without erasing existing disk contents.
+    - Added `*.mp3`, `*.wav`, `*.ogg`, `*.flac`, `*.m4a`, `*.aac`, `*.opus`, `*.wma`, `*.mid`, `*.midi` (plus uppercase MP3/WAV) to `.gitignore`.
+  - **Verification (`user/tests/audio_mix_test.c`, `scripts/test_audio.sh`, full 9-suite `make test`)**:
+    - Stage 1 (kernel mixer WAV): `sr=48000 ch=2 frames=161650 active_ms=1500 min_rms=10944 E440=5598 E660=5600 E990=0` (simultaneous 440 Hz 44.1 kHz mono + 660 Hz 48 kHz stereo, zero stutter).
+    - Stage 2 (`add_music.sh` + Music Player WAV/MP3/minimize + DOOM SFX): `sr=48000 frames=1093126 (22.77s) C5_WAV_win=48 G5_MP3_win=20 DOOM_SFX_win=13`; exact zero leaks twice (`wins=0 pmm=125047/125047 heap_used=6832/6832 heap_free=254000/254000 open_files=0`).
+    - Stage 3 (`fsck.fat -n -v`): 0 errors (`9 files, 521/129022 clusters`).
+    - Stage 4 (`-audiodev none`): clean boot.
+    - All 9 suites in `make test` passed (exit code 0). Screenshots visually inspected: `audio_music_player.png`, `audio_music_minimized.png`, `audio_doom_sfx.png`.
 
 ## Broken / Notes
-- `DOOM.WAD`, `wall.png`, and `brunos64-disk.img` (`*.img`) are excluded from git via `.gitignore` (full git history audited clean).
-- No sound/music backend yet (`FEATURE_SOUND` disabled).
+- `DOOM.WAD`, `wall.png`, `brunos64-disk.img` (`*.img`), and music files (`*.mp3`, `*.wav`, etc.) are excluded from git via `.gitignore` (full git history audited clean).
+- DOOM background music (MIDI/OPL) is intentionally skipped for now; sound effects are enabled.
 
 ## Next
-- All 12 planned milestones are complete! Optional future enhancements: AC97/SB16 audio driver for DOOM sound effects, AHCI/IDE disk persistence, or higher-resolution modes.
+- All 12 planned milestones plus persistent storage, desktop switching, wallpapers, nested shell fix, and AC97 sound are complete! Optional future enhancements: DOOM music (OPL/MIDI synth), AHCI disk support, or higher-resolution modes.

@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "brunos/audio.h"
 #include "brunos/fs.h"
 #include "brunos/gui.h"
 #include "brunos/sysinfo.h"
@@ -37,6 +38,10 @@
 #define SYS_DESKTOP       27
 #define SYS_WALLPAPER     28
 #define SYS_SIGINT_IGNORE 29
+#define SYS_AUDIO_OPEN    30
+#define SYS_AUDIO_WRITE   31
+#define SYS_AUDIO_CTL     32
+#define SYS_AUDIO_CLOSE   33
 
 #define BRUNOS_ENOENT       2
 #define BRUNOS_ENOEXEC      8
@@ -211,6 +216,23 @@ static inline int64_t sys_wallpaper(const struct wallpaper_req *req) {
 
 static inline int64_t sys_sigint_ignore(int ignore) {
     return syscall1(SYS_SIGINT_IGNORE, (uint64_t)(ignore != 0));
+}
+
+static inline int64_t sys_audio_open(const struct audio_params *params) {
+    return syscall1(SYS_AUDIO_OPEN, (uint64_t)(uintptr_t)params);
+}
+
+static inline int64_t sys_audio_write(int handle, const void *buf, size_t len) {
+    return syscall3(SYS_AUDIO_WRITE, (uint64_t)(int64_t)handle,
+                    (uint64_t)(uintptr_t)buf, (uint64_t)len);
+}
+
+static inline int64_t sys_audio_ctl(int handle, uint32_t cmd, uint64_t arg) {
+    return syscall3(SYS_AUDIO_CTL, (uint64_t)(int64_t)handle, (uint64_t)cmd, arg);
+}
+
+static inline int64_t sys_audio_close(int handle) {
+    return syscall1(SYS_AUDIO_CLOSE, (uint64_t)(int64_t)handle);
 }
 
 #endif

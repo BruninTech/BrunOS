@@ -6,6 +6,8 @@
 #include "arch/fpu.h"
 #include "arch/gdt.h"
 #include "arch/idt.h"
+#include "audio/mixer.h"
+#include "drivers/ac97.h"
 #include "drivers/console.h"
 #include "drivers/fb.h"
 #include "drivers/keyboard.h"
@@ -924,6 +926,9 @@ void kmain(void) {
             kbd_layout_name(kbd_get_layout()),
             ps2_mouse_present() ? "present" : "missing");
 
+    ac97_init();
+    audio_mixer_init();
+
     fpu_init();
     kprintf("[OK] FPU/SSE enabled (OSFXSR + OSXMMEXCPT, clean fxsave template)\n");
     syscall_init();
@@ -934,6 +939,7 @@ void kmain(void) {
     kprintf("[OK] SYSCALL/SYSRET enabled (STAR/LSTAR/FMASK + canonical check)\n");
 
     sched_init();
+    audio_mixer_start_thread();
     if (thread_create("init", init_thread, NULL) == UINT64_MAX) {
         serial_puts("[FATAL] Failed to create init kernel thread.\n");
         halt_forever();

@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include "arch/gdt.h"
 #include "arch/io.h"
+#include "audio/mixer.h"
 #include "drivers/fb.h"
 #include "drivers/keyboard.h"
 #include "drivers/pit.h"
@@ -724,6 +725,37 @@ int64_t syscall_dispatch(struct syscall_frame *frame) {
     case SYS_SIGINT_IGNORE:
         thread_set_ignore_sigint(arg1 != 0);
         ret = 0;
+        break;
+    case SYS_AUDIO_OPEN: {
+        struct vmm_space *space = thread_current_space();
+        if (!vmm_validate_user_range(space, (const void *)(uintptr_t)arg1,
+                                     sizeof(struct audio_params), false)) {
+            ret = -BRUNOS_EFAULT;
+        } else {
+            struct audio_params kp;
+            memcpy(&kp, (const void *)(uintptr_t)arg1, sizeof(kp));
+            ret = audio_open(thread_current_id(), &kp);
+        }
+        break;
+    }
+    case SYS_AUDIO_WRITE: {
+        struct vmm_space *space = thread_current_space();
+        if (arg3 > AUDIO_MAX_WRITE_BYTES) {
+            ret = -BRUNOS_EINVAL;
+        } else if (arg3 > 0 && !vmm_validate_user_range(space, (const void *)(uintptr_t)arg2,
+                                                        (size_t)arg3, false)) {
+            ret = -BRUNOS_EFAULT;
+        } else {
+            ret = audio_write(thread_current_id(), (int)(int64_t)arg1,
+                              (const void *)(uintptr_t)arg2, (size_t)arg3);
+        }
+        break;
+    }
+    case SYS_AUDIO_CTL:
+        ret = audio_ctl(thread_current_id(), (int)(int64_t)arg1, (uint32_t)arg2, arg3);
+        break;
+    case SYS_AUDIO_CLOSE:
+        ret = audio_close(thread_current_id(), (int)(int64_t)arg1);
         break;
     default:
         ret = -BRUNOS_ENOSYS;

@@ -8,6 +8,20 @@ wall.png
 brunos64-disk.img
 *.img
 
+# Music and audio files (never commit)
+*.mp3
+*.MP3
+*.wav
+*.WAV
+*.ogg
+*.flac
+*.m4a
+*.aac
+*.opus
+*.wma
+*.mid
+*.midi
+
 # Build outputs and artifacts
 build/
 serial.log

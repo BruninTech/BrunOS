@@ -30,9 +30,45 @@
 
 static struct win_info g_win;
 static int g_scale = 2;
+static int g_sfx_vol = 80;
 static bool g_wad_ok = false;
 static uint64_t g_wad_size = 0;
 static char g_status[64] = "";
+
+static const char *launcher_cfg_path(void) {
+    struct vfs_stat st;
+    if (stat("/disk", &st) == 0) {
+        return "/disk/doom/launcher.cfg";
+    }
+    return NULL;
+}
+
+static void load_launcher_cfg(void) {
+    const char *p = launcher_cfg_path();
+    if (p == NULL) return;
+    FILE *f = fopen(p, "r");
+    if (f == NULL) return;
+    char line[64];
+    while (fgets(line, sizeof(line), f) != NULL) {
+        int v = 0;
+        if (sscanf(line, "sfx_vol=%d", &v) == 1) {
+            if (v >= 0 && v <= 100) g_sfx_vol = v;
+        } else if (sscanf(line, "scale=%d", &v) == 1) {
+            if (v >= 1 && v <= 3) g_scale = v;
+        }
+    }
+    fclose(f);
+}
+
+static void save_launcher_cfg(void) {
+    const char *p = launcher_cfg_path();
+    if (p == NULL) return;
+    (void)mkdir("/disk/doom");
+    FILE *f = fopen(p, "w");
+    if (f == NULL) return;
+    fprintf(f, "scale=%d\nsfx_vol=%d\n", g_scale, g_sfx_vol);
+    fclose(f);
+}
 
 static void draw_btn(int32_t x, int32_t y, int32_t w, int32_t h,
                      const char *lbl, uint32_t bg, uint32_t border) {
@@ -82,17 +118,33 @@ static void render(void) {
     draw_btn(308, 128, 134, 32, "3x (960x600)", (g_scale == 3) ? BTN_SEL : BTN_BG,
              (g_scale == 3) ? AMBER : BORDER);
 
+    /* SFX Volume selector row (y=168..194) */
+    gfx_draw_text(&g_win, 18, 173, "SFX Vol:", FG, BG);
+    draw_btn(92, 168, 28, 24, "-", BTN_BG, BORDER);
+    gfx_fill_rect(&g_win, 126, 168, 224, 24, CARD_BG);
+    gfx_draw_border(&g_win, 126, 168, 224, 24, BORDER);
+    int32_t fill_w = (220 * g_sfx_vol) / 100;
+    if (fill_w > 0) {
+        gfx_fill_rect(&g_win, 128, 170, fill_w, 20, BTN_SEL);
+    }
+    char vbuf[16];
+    snprintf(vbuf, sizeof(vbuf), "%d%%", g_sfx_vol);
+    gfx_draw_text(&g_win, 224, 172, vbuf, WHITE, (g_sfx_vol >= 48) ? BTN_SEL : CARD_BG);
+    draw_btn(356, 168, 28, 24, "+", BTN_BG, BORDER);
+    gfx_draw_text(&g_win, 392, 173, (g_sfx_vol == 0) ? "Mute" : "On",
+                  (g_sfx_vol == 0) ? MUTED : OK_GREEN, BG);
+
     /* Controls help card */
-    gfx_fill_rect(&g_win, 18, 174, WIN_W - 36, 132, CARD_BG);
-    gfx_draw_border(&g_win, 18, 174, WIN_W - 36, 132, BORDER);
-    gfx_draw_text(&g_win, 30, 184, "Controls", AMBER, CARD_BG);
-    gfx_draw_text(&g_win, 30, 208, "Arrows : Move / Turn     Ctrl : Fire", FG, CARD_BG);
-    gfx_draw_text(&g_win, 30, 228, "Space  : Use / Door      Shift: Run", FG, CARD_BG);
-    gfx_draw_text(&g_win, 30, 248, "Alt    : Strafe          1-7  : Weapons", FG, CARD_BG);
-    gfx_draw_text(&g_win, 30, 268, "Esc    : Menu            Enter: Select", FG, CARD_BG);
+    gfx_fill_rect(&g_win, 18, 200, WIN_W - 36, 114, CARD_BG);
+    gfx_draw_border(&g_win, 18, 200, WIN_W - 36, 114, BORDER);
+    gfx_draw_text(&g_win, 30, 208, "Controls", AMBER, CARD_BG);
+    gfx_draw_text(&g_win, 30, 228, "Arrows : Move / Turn     Ctrl : Fire", FG, CARD_BG);
+    gfx_draw_text(&g_win, 30, 246, "Space  : Use / Door      Shift: Run", FG, CARD_BG);
+    gfx_draw_text(&g_win, 30, 264, "Alt    : Strafe          1-7  : Weapons", FG, CARD_BG);
+    gfx_draw_text(&g_win, 30, 282, "Esc    : Menu            Enter: Select", FG, CARD_BG);
     struct vfs_stat disk_st;
     bool has_disk = (stat("/disk", &disk_st) == 0);
-    gfx_draw_text(&g_win, 30, 286,
+    gfx_draw_text(&g_win, 30, 297,
                   has_disk ? "Saves & config stored in /disk/doom/" : "Saves & config stored in /doom/ (RAMFS)",
                   has_disk ? OK_GREEN : MUTED, CARD_BG);
 
@@ -115,8 +167,11 @@ static void launch_doom(void) {
         render();
         return;
     }
+    save_launcher_cfg();
+    char vol_arg[8];
+    snprintf(vol_arg, sizeof(vol_arg), "%d", g_sfx_vol);
     const char *scale_arg = (g_scale == 1) ? "1" : ((g_scale == 3) ? "3" : "2");
-    const char *argv[4] = { "doom", "--scale", scale_arg, NULL };
+    const char *argv[6] = { "doom", "--scale", scale_arg, "--sfx-vol", vol_arg, NULL };
     int64_t pid = spawn("/initrd/bin/doom.elf", argv);
     if (pid < 0) {
         snprintf(g_status, sizeof(g_status), "Failed to launch (err=%ld)", pid);
@@ -142,6 +197,7 @@ int main(void) {
         return 1;
     }
 
+    load_launcher_cfg();
     struct vfs_stat st;
     if (stat("/initrd/DOOM.WAD", &st) == 0 && st.size > 0) {
         g_wad_ok = true;
@@ -178,12 +234,31 @@ int main(void) {
             if (ev.mouse_y >= 128 && ev.mouse_y < 160) {
                 if (ev.mouse_x >= 18 && ev.mouse_x < 152) {
                     g_scale = 1;
+                    save_launcher_cfg();
                     render();
                 } else if (ev.mouse_x >= 163 && ev.mouse_x < 297) {
                     g_scale = 2;
+                    save_launcher_cfg();
                     render();
                 } else if (ev.mouse_x >= 308 && ev.mouse_x < 442) {
                     g_scale = 3;
+                    save_launcher_cfg();
+                    render();
+                }
+            } else if (ev.mouse_y >= 168 && ev.mouse_y < 192) {
+                if (ev.mouse_x >= 92 && ev.mouse_x < 120) {
+                    g_sfx_vol = (g_sfx_vol >= 10) ? (g_sfx_vol - 10) : 0;
+                    save_launcher_cfg();
+                    render();
+                } else if (ev.mouse_x >= 356 && ev.mouse_x < 384) {
+                    g_sfx_vol = (g_sfx_vol <= 90) ? (g_sfx_vol + 10) : 100;
+                    save_launcher_cfg();
+                    render();
+                } else if (ev.mouse_x >= 126 && ev.mouse_x < 350) {
+                    g_sfx_vol = ((ev.mouse_x - 126) * 100) / 224;
+                    if (g_sfx_vol < 0) g_sfx_vol = 0;
+                    if (g_sfx_vol > 100) g_sfx_vol = 100;
+                    save_launcher_cfg();
                     render();
                 }
             } else if (ev.mouse_y >= 322 && ev.mouse_y < 360) {

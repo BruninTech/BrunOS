@@ -2,6 +2,7 @@
 
 #include <stddef.h>
 #include "arch/fpu.h"
+#include "audio/mixer.h"
 #include "arch/gdt.h"
 #include "arch/panic.h"
 #include "arch/spinlock.h"
@@ -585,6 +586,7 @@ void thread_exit_with_status(int status) {
     if (g_current != NULL) {
         vfs_close_all(g_current->fds);
         if (g_current->is_user) {
+            audio_cleanup_process(g_current->tid);
             gui_cleanup_process(g_current->tid);
         }
     }

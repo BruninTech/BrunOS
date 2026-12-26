@@ -13,6 +13,8 @@
 #include "doomgeneric.h"
 
 extern unsigned char brunos_to_doom_key(uint32_t keycode, uint8_t ch);
+extern void brunos_doom_set_sfx_vol(int vol);
+extern void I_ShutdownSound(void);
 extern int gametic;
 extern void M_SaveDefaults(void);
 
@@ -42,6 +44,7 @@ static uint64_t g_last_present_ms = 0;
 static uint32_t g_ticks_base = 0;
 
 static void cleanup_window(void) {
+    I_ShutdownSound();
     if (g_win_created) {
         g_win_created = 0;
         (void)win_destroy(g_win.id);
@@ -258,6 +261,10 @@ int main(int argc, char **argv) {
             if (s >= 1 && s <= 3) {
                 g_scale = s;
             }
+            continue;
+        }
+        if (strcmp(argv[i], "--sfx-vol") == 0 && i + 1 < argc) {
+            brunos_doom_set_sfx_vol(atoi(argv[++i]));
             continue;
         }
         if (strcmp(argv[i], "-iwad") == 0) {

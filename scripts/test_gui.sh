@@ -166,8 +166,8 @@ click_at 40 748
 sleep 0.15
 screendump_png build/m11_desktop.ppm build/m11_desktop.png
 
-# 2. Launch About from Start Menu (item 3: y=598, shifted up by 7th menu item), capture, close via OK
-click_at 80 598
+# 2. Launch About from Start Menu (item 3: y=562, shifted up by 8th menu item), capture, close via OK
+click_at 80 562
 wait_for_log "'About BrunOS 64'"
 sleep 0.25
 screendump_png build/m11_about.ppm build/m11_about.png

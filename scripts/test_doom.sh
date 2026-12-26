@@ -136,10 +136,10 @@ echo "=== Waiting for BrunOS 64 GUI desktop ($QEMU_ACCEL) ==="
 wait_for_log "[BrunOS 64] Booting into GUI desktop"
 sleep 0.25
 
-# 1. Open Start Menu and launch DOOM Launcher (item 4: y=634)
+# 1. Open Start Menu and launch DOOM Launcher (item 4: y=598)
 click_at 40 748
 sleep 0.15
-click_at 80 634
+click_at 80 598
 wait_for_log "'DOOM Launcher'"
 sleep 0.25
 screendump_png build/m12_launcher.ppm build/m12_launcher.png
