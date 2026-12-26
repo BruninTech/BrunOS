@@ -212,6 +212,7 @@ test: $(ISO) $(SHELL_ISO) $(TEST_ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_brunsh.sh $(SHELL_ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_disk.sh $(SHELL_ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_gui.sh $(ISO)
+	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_desktop_switch.sh $(ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_doom.sh $(ISO)
 
 clean:

@@ -134,7 +134,9 @@ struct gui_window {
 
 static spinlock_t g_gui_lock = SPINLOCK_INIT;
 static bool g_gui_active = false;
+static bool g_gui_initialized = false;
 static bool g_wants_shell = false;
+static bool g_wants_desktop = false;
 
 static int32_t g_sw = 1024;
 static int32_t g_sh = 768;
@@ -758,6 +760,9 @@ void gui_init(void) {
     g_base_heap_free = heap_free_bytes();
 
     g_gui_active = true;
+    g_gui_initialized = true;
+    g_wants_shell = false;
+    g_wants_desktop = false;
     damage_locked(0, 0, g_sw, g_sh);
     gui_compose();
     kprintf("[OK] GUI compositor ready (%dx%d double-buffered, 12x19 cursor)\n", g_sw, g_sh);
@@ -1499,8 +1504,56 @@ void gui_shutdown(void) {
     }
 }
 
+bool gui_is_active(void) {
+    return g_gui_active;
+}
+
 bool gui_wants_shell(void) {
     return g_wants_shell;
+}
+
+bool gui_wants_desktop(void) {
+    return g_wants_desktop;
+}
+
+void gui_request_desktop(void) {
+    uint64_t irq = spin_lock_irqsave(&g_gui_lock);
+    g_wants_desktop = true;
+    spin_unlock_irqrestore(&g_gui_lock, irq);
+}
+
+void gui_suspend(void) {
+    uint64_t irq = spin_lock_irqsave(&g_gui_lock);
+    g_gui_active = false;
+    g_wants_shell = false;
+    g_wants_desktop = false;
+    g_start_open = false;
+    g_dragging = false;
+    g_mouse_win_id = 0;
+    spin_unlock_irqrestore(&g_gui_lock, irq);
+}
+
+void gui_resume(void) {
+    if (!g_gui_initialized) {
+        gui_init();
+        return;
+    }
+    uint64_t now = pit_uptime_ms();
+    uint64_t irq = spin_lock_irqsave(&g_gui_lock);
+    g_gui_active = true;
+    g_wants_shell = false;
+    g_wants_desktop = false;
+    g_start_open = false;
+    for (uint32_t i = 0; i < GUI_MAX_WINDOWS; i++) {
+        if (g_wins[i].used) {
+            g_wins[i].last_poll_ms = now;
+        }
+    }
+    g_dirty_count = 0;
+    damage_locked(0, 0, g_sw, g_sh);
+    spin_unlock_irqrestore(&g_gui_lock, irq);
+    gui_compose();
+    kprintf("[GUI] Returned to desktop (%u window(s) preserved)\n", g_zcount);
 }
 
 void gui_force_unlock(void) {

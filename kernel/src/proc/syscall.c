@@ -668,6 +668,14 @@ int64_t syscall_dispatch(struct syscall_frame *frame) {
         ret = sys_spawn_stdio((const char *)(uintptr_t)arg1, arg2,
                               (const int *)(uintptr_t)arg3);
         break;
+    case SYS_DESKTOP:
+        if (gui_is_active()) {
+            ret = -BRUNOS_EBUSY;
+        } else {
+            gui_request_desktop();
+            ret = 0;
+        }
+        break;
     default:
         ret = -BRUNOS_ENOSYS;
         break;

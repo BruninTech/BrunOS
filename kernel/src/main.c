@@ -718,7 +718,7 @@ static void draw_shell_header(void) {
     fb_draw_string(bx, 14, badge, tile_br, bar_bg);
 }
 
-static void run_shell_mode(void) {
+static bool run_shell_mode(void) {
     uint32_t bg = fb_pack_rgb(0x11, 0x18, 0x27);
     uint32_t fg = fb_pack_rgb(0xE5, 0xE7, 0xEB);
 
@@ -735,6 +735,14 @@ static void run_shell_mode(void) {
     }
 
     for (;;) {
+        if (gui_wants_desktop()) {
+            tty_set_screen_enabled(false);
+            console_disable();
+            (void)thread_kill((uint64_t)shell_pid, 0);
+            int st = 0;
+            (void)thread_join_status((uint64_t)shell_pid, &st);
+            return true;
+        }
         tty_poll_input();
         if (tty_consume_layout_changed()) {
             draw_shell_header();
@@ -750,14 +758,22 @@ static void run_gui_mode(void) {
 
     serial_puts("[BrunOS 64] Booting into GUI desktop\n");
 
-    while (!gui_wants_shell()) {
-        gui_step();
-        gui_compose();
-        thread_sleep_ms(10);
-    }
+    for (;;) {
+        while (!gui_wants_shell()) {
+            gui_step();
+            gui_compose();
+            thread_sleep_ms(10);
+        }
 
-    gui_shutdown();
-    run_shell_mode();
+        gui_suspend();
+        bool back = run_shell_mode();
+        if (!back) {
+            break;
+        }
+        tty_set_screen_enabled(false);
+        console_disable();
+        gui_resume();
+    }
 }
 
 static void init_thread(void *arg) {
@@ -768,7 +784,9 @@ static void init_thread(void *arg) {
         return;
     }
     if (g_boot_mode == BOOT_MODE_SHELL) {
-        run_shell_mode();
+        if (run_shell_mode()) {
+            run_gui_mode();
+        }
         return;
     }
 

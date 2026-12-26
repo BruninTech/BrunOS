@@ -11,7 +11,7 @@
     - `build/brunos64.iso` (default entry 1: `mode=gui`)
     - `build/brunos64-shell.iso` (entry 2: `mode=shell`)
     - `build/brunos64-test.iso` (entry 3: `mode=test`)
-  - `make test` runs all 5 suites: `test_qemu.sh` (`mode=test`), `test_brunsh.sh` (`mode=shell`), `test_disk.sh` (ATA + FAT32 LFN persistence + `fsck.fat`), `test_gui.sh` (`mode=gui`), and `test_doom.sh` (`mode=gui`, DOOM).
+  - `make test` runs all 6 suites: `test_qemu.sh` (`mode=test`), `test_brunsh.sh` (`mode=shell`), `test_disk.sh` (ATA + FAT32 LFN persistence + `fsck.fat`), `test_gui.sh` (`mode=gui`), `test_desktop_switch.sh` (Part 2 desktop round-trip + easter egg), and `test_doom.sh` (`mode=gui`, DOOM).
 - **Milestones 1–9 (Verified)**
   - Legacy BIOS + Limine 12.12.0 (base rev 6), COM1 serial, dynamic framebuffer (`1024x768x32`), 8×16 font (ASCII + Latin-1 ABNT2 glyphs), `kprintf`/`ksnprintf`.
   - GDT + TSS (`IST1` for `#DF`), IDT, BSOD panic screen (`gui_force_unlock()` added so panic screens always render over GUI).
@@ -95,6 +95,11 @@
   - **App Persistence & Polish**: DOOM stores config/saves in `/disk/doom/` when `/disk` is mounted (falling back to `/doom/`); Text Editor defaults Open/Save to `/disk/Notes/` and saves `/disk/System/editor.cfg`; About window updated to `"BrunOS 64 - Desktop OS"` with live `/disk` status.
   - **Repo Hygiene**: Added `wall.png`, `brunos64-disk.img`, and `*.img` to `.gitignore`. Full git history audit (`git rev-list --all --objects`) confirmed neither `DOOM.WAD`, `wall.png`, nor any disk image was ever committed.
   - **Verification (`scripts/test_disk.sh`)**: Boot 1 wrote LFN dirs/files, renamed, deleted, and copied `about.elf` (`152,432 B`); Boot 2 read everything back intact across reboot; `cmp` verified `bigcopy.bin` byte-for-byte; `fsck.fat -n -v` reported **0 errors** (`6 files, 303/129022 clusters`).
+- **Post-M12 Part 2: Returning to the Desktop (`desktop` command) (Verified)**
+  - Added `SYS_DESKTOP` (27), `gui_suspend()`/`gui_resume()`, `gui_is_active()`, `gui_wants_desktop()`, `gui_request_desktop()`, and `console_disable()` so switching to text-mode `brunsh` and back preserves all open windows, shared buffers, and running GUI apps with zero stray console text on the framebuffer.
+  - Added `desktop` to `brunsh` builtins and `help`; running `desktop` in a terminal while already on the desktop prints `You're already in the desktop. Nice try.` (Easter egg).
+  - **Verification (`scripts/test_desktop_switch.sh`)**: opened About + Terminal, ran `help` and `desktop` (verified easter egg), switched to text-mode `brunsh`, ran `desktop` (verified `[GUI] Returned to desktop (2 window(s) preserved)` with spotless rendering), closed both windows, exact zero leaks: `wins=0 pmm=125400/125400 heap_used=5312/5312 heap_free=255712/255712 open_files=0`.
+  - Screenshots visually inspected: `p2_easter_egg.png`, `p2_text_brunsh.png`, `p2_back_to_desktop.png`.
 
 ## Broken / Notes
 - `DOOM.WAD` is present in the project root and excluded from git via `.gitignore`.

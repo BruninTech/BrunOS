@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -18,7 +19,7 @@ static int  g_hist_count = 0;
 
 static const char *const g_builtins[] = {
     "help", "ls", "cd", "pwd", "cat", "echo", "mkdir", "rm",
-    "cp", "mv", "clear", "mem", "fetch", "reboot", NULL
+    "cp", "mv", "clear", "mem", "fetch", "desktop", "reboot", NULL
 };
 
 static void write_str(int fd, const char *s) {
@@ -497,6 +498,7 @@ static void cmd_help(int out_fd) {
         "  clear               Clear screen\n"
         "  mem                 Show memory usage\n"
         "  fetch               Show system summary\n"
+        "  desktop             Return to the GUI desktop\n"
         "  reboot              Reboot the system\n"
         "  <prog> [args...]    Run ELF from /initrd/bin or /initrd/tests\n"
         "Keys: Arrows (edit/history), Home/End, Del, Tab (complete), Ctrl+C (kill), Ctrl+L (clear), F2 (ABNT2/US)\n");
@@ -823,6 +825,15 @@ static void execute_line(char *line) {
         cmd_mem(out_fd);
     } else if (strcmp(cmd, "fetch") == 0) {
         cmd_fetch(out_fd);
+    } else if (strcmp(cmd, "desktop") == 0) {
+        int64_t r = sys_desktop();
+        if (r == -BRUNOS_EBUSY) {
+            write_str(out_fd, "You're already in the desktop. Nice try.\n");
+        } else if (r < 0) {
+            write_err("desktop", "failed", r);
+        } else {
+            exit(0);
+        }
     } else if (strcmp(cmd, "reboot") == 0) {
         write_str(1, "Rebooting BrunOS 64...\n");
         (void)reboot();

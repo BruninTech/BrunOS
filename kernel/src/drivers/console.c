@@ -430,6 +430,12 @@ void console_write(const char *buf, size_t len) {
     spin_unlock_irqrestore(&g_console_lock, flags);
 }
 
+void console_disable(void) {
+    uint64_t flags = spin_lock_irqsave(&g_console_lock);
+    g_ready = 0;
+    spin_unlock_irqrestore(&g_console_lock, flags);
+}
+
 void console_force_unlock(void) {
     spin_force_unlock(&g_console_lock);
 }

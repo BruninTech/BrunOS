@@ -11,6 +11,7 @@ void console_putc(char c);
 void console_puts(const char *s);
 void console_write(const char *buf, size_t len);
 int console_ready(void);
+void console_disable(void);
 void console_force_unlock(void);
 
 #endif
