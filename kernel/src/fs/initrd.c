@@ -508,3 +508,18 @@ static const struct vfs_fs_ops g_initrd_ops = {
 const struct vfs_fs_ops *initrd_ops(void) {
     return &g_initrd_ops;
 }
+
+static uint64_t initrd_sum_node(const struct initrd_node *node) {
+    if (node == NULL) return 0;
+    uint64_t total = (node->type == VFS_TYPE_FILE) ? node->size : 0;
+    for (const struct initrd_node *c = node->first_child; c != NULL; c = c->next_sibling) {
+        total += initrd_sum_node(c);
+    }
+    return total;
+}
+
+uint64_t initrd_used_bytes(void *fs_data) {
+    const struct initrd_fs *fs = (const struct initrd_fs *)fs_data;
+    if (fs == NULL || fs->root == NULL) return 0;
+    return initrd_sum_node(fs->root);
+}

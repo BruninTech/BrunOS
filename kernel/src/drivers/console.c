@@ -254,6 +254,8 @@ static void apply_sgr_unlocked(void) {
             g_bg = g_default_bg;
         } else if (p >= 90 && p <= 97) {
             g_fg = ansi_color(p - 90, 1);
+        } else if (p >= 100 && p <= 107) {
+            g_bg = ansi_color(p - 100, 1);
         }
     }
 }

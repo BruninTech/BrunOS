@@ -267,7 +267,7 @@ qemu-system-x86_64 \
 QEMU_PID=$!
 
 wait_for_log "[OK] AC97 audio ready"
-wait_for_log "[BrunOS 64] Booting into GUI desktop"
+wait_for_log "[BrunOS] Booting into GUI desktop"
 sleep 0.25
 
 # Open Music Player (desktop icon 5: 56, 490)
@@ -404,7 +404,7 @@ qemu-system-x86_64 \
     -monitor "unix:${MON_SOCK},server,nowait" \
     -no-reboot -no-shutdown &
 QEMU_PID=$!
-wait_for_log "[BrunOS 64] Booting into GUI desktop"
+wait_for_log "[BrunOS] Booting into GUI desktop"
 cleanup
 
 mkdir -p "$ARTIFACT_DIR"

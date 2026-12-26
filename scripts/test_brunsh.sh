@@ -136,7 +136,7 @@ wait_for_log "brunsh:/$"
 
 # Screen 1: fetch, mem, help
 send_cmd "fetch"
-wait_for_log "Bootloader :"
+wait_for_log "BrunOS 0.1.0"
 send_cmd "mem"
 wait_for_log "Kernel Heap:"
 send_cmd "help"
@@ -191,7 +191,7 @@ mon_cmd "sendkey tab"
 sleep 0.12
 mon_cmd "sendkey ret"
 sleep 0.18
-wait_for_log "Welcome to BrunOS 64!"
+wait_for_log "Welcome to BrunOS!"
 
 # cp / mv / rm
 send_cmd "cp a.txt b.txt"
@@ -230,12 +230,13 @@ echo "========================="
 # Verify expected markers & that deleted ü is NOT present in echoed line
 for pat in \
     "Boot mode    : shell" \
-    "[BrunOS 64] Booting into brunsh (Ring 3)" \
-    "OS         : BrunOS 64 (x86_64)" \
+    "[BrunOS] Booting into brunsh (Ring 3)" \
+    "BrunOS x86_64" \
+    "BrunOS 0.1.0" \
     "Kernel Heap:" \
     "olá coração" \
     "abcd" \
-    "Welcome to BrunOS 64!" \
+    "Welcome to BrunOS!" \
     "argv=[argv_echo, hello, brunos64, --count=42]" \
     "[spin] running" \
     "^C" \

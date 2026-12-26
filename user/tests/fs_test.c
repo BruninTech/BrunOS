@@ -43,7 +43,7 @@ static int test_initrd(void) {
     int64_t n = read((int)fd, buf, sizeof(buf) - 1);
     if (n != (int64_t)st.size) return fail("read README.txt", n, (int64_t)st.size);
     buf[n] = '\0';
-    if (strncmp(buf, "Welcome to BrunOS 64!", 21) != 0) {
+    if (strncmp(buf, "Welcome to BrunOS!", 18) != 0) {
         return fail("README.txt content", 0, 1);
     }
 
@@ -51,9 +51,9 @@ static int test_initrd(void) {
     int64_t pos = lseek((int)fd, 11, SEEK_SET);
     if (pos != 11) return fail("lseek README SET", pos, 11);
     char word[10];
-    n = read((int)fd, word, 9);
-    if (n != 9 || memcmp(word, "BrunOS 64", 9) != 0) {
-        return fail("seek+read README", n, 9);
+    n = read((int)fd, word, 6);
+    if (n != 6 || memcmp(word, "BrunOS", 6) != 0) {
+        return fail("seek+read README", n, 6);
     }
     if (lseek((int)fd, -5, SEEK_SET) != -BRUNOS_EINVAL) {
         return fail("negative seek initrd", 0, -BRUNOS_EINVAL);

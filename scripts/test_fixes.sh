@@ -305,7 +305,7 @@ qemu-system-x86_64 $QEMU_ACCEL -m 512M -cdrom "$GUI_ISO" \
     -monitor "unix:${MON_SOCK},server,nowait" -no-reboot -no-shutdown &
 QEMU_PID=$!
 
-wait_for_log "[BrunOS 64] Booting into GUI desktop"
+wait_for_log "[BrunOS] Booting into GUI desktop"
 sleep 0.3
 # Open Terminal and check `date` output for 2025-12-31 22:30
 click_at 56 60

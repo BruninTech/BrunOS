@@ -329,6 +329,7 @@ void hwinfo_collect(struct brunos_hwinfo *out) {
     out->skipped_drives = vfs_skipped_drive_count();
     strncpy(out->disk_status, vfs_disk_status(), sizeof(out->disk_status) - 1);
     strncpy(out->kernel_version, BRUNOS_KERNEL_VERSION, sizeof(out->kernel_version) - 1);
+    out->fs_count = vfs_get_mount_stats(out->fs, HWINFO_MAX_FS);
 
     int acnt = ata_drive_count();
     if (acnt > (int)HWINFO_MAX_ATA) acnt = (int)HWINFO_MAX_ATA;

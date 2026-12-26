@@ -489,7 +489,7 @@ static int parse_command(char *line, char *argv[MAX_ARGS + 1],
 
 static void cmd_help(int out_fd) {
     write_str(out_fd,
-        "BrunOS 64 Shell (brunsh)\n"
+        "BrunOS Shell (brunsh)\n"
         "Commands:\n"
         "  help                Show this help\n"
         "  ls [path]           List directory contents\n"
@@ -708,6 +708,111 @@ static void cmd_mem(int out_fd) {
         info.heap_used, info.heap_free);
 }
 
+static void fmt_bytes_short(uint64_t bytes, char *out, size_t cap) {
+    if (bytes >= (1024ULL * 1024ULL * 1024ULL)) {
+        uint64_t tenths = (bytes * 10ULL) / (1024ULL * 1024ULL * 1024ULL);
+        (void)snprintf(out, cap, "%lu.%lu GiB", tenths / 10ULL, tenths % 10ULL);
+    } else if (bytes >= (1024ULL * 1024ULL)) {
+        uint64_t tenths = (bytes * 10ULL) / (1024ULL * 1024ULL);
+        (void)snprintf(out, cap, "%lu.%lu MiB", tenths / 10ULL, tenths % 10ULL);
+    } else if (bytes >= 1024ULL) {
+        uint64_t k = bytes / 1024ULL;
+        (void)snprintf(out, cap, "%lu KiB", k);
+    } else {
+        (void)snprintf(out, cap, "%lu B", bytes);
+    }
+}
+
+static void fmt_uptime_ff(uint64_t ms, char *out, size_t cap) {
+    uint64_t secs = ms / 1000ULL;
+    uint64_t hrs = secs / 3600ULL;
+    uint64_t mins = (secs % 3600ULL) / 60ULL;
+    uint64_t s = secs % 60ULL;
+    if (hrs > 0) {
+        (void)snprintf(out, cap, "%lu %s, %lu %s, %lu %s",
+                       hrs, (hrs == 1) ? "hour" : "hours",
+                       mins, (mins == 1) ? "min" : "mins",
+                       s, (s == 1) ? "sec" : "secs");
+    } else if (mins > 0) {
+        (void)snprintf(out, cap, "%lu %s, %lu %s",
+                       mins, (mins == 1) ? "min" : "mins",
+                       s, (s == 1) ? "sec" : "secs");
+    } else {
+        (void)snprintf(out, cap, "%lu %s", s, (s == 1) ? "sec" : "secs");
+    }
+}
+
+static const char *pci_vendor_name(uint16_t vid) {
+    switch (vid) {
+    case 0x8086: return "Intel";
+    case 0x10DE: return "NVIDIA";
+    case 0x1002: return "AMD";
+    case 0x1234: return "QEMU";
+    case 0x1AF4: return "VirtIO";
+    case 0x15AD: return "VMware";
+    case 0x1B36: return "Red Hat";
+    default:     return "PCI";
+    }
+}
+
+static bool format_gpu_name(const struct brunos_hwinfo *hw, char *out, size_t cap) {
+    for (uint32_t i = 0; i < hw->pci_count; i++) {
+        const struct brunos_pci_entry *p = &hw->pci[i];
+        if (p->class_code != 0x03u) continue;
+        if (p->vendor_id == 0x8086 && p->device_id == 0x0A16) {
+            (void)snprintf(out, cap, "Intel HD Graphics 4400");
+        } else if (p->vendor_id == 0x1234 && p->device_id == 0x1111) {
+            (void)snprintf(out, cap, "QEMU Standard VGA");
+        } else if (p->vendor_id == 0x1AF4 && p->device_id == 0x1050) {
+            (void)snprintf(out, cap, "VirtIO GPU");
+        } else if (p->vendor_id == 0x15AD && p->device_id == 0x0405) {
+            (void)snprintf(out, cap, "VMware SVGA II");
+        } else if (p->vendor_id == 0x1B36 && p->device_id == 0x0100) {
+            (void)snprintf(out, cap, "QEMU QXL VGA");
+        } else {
+            (void)snprintf(out, cap, "%s Display [%04X:%04X]",
+                           pci_vendor_name(p->vendor_id), p->vendor_id, p->device_id);
+        }
+        return true;
+    }
+    return false;
+}
+
+static bool format_audio_name(const struct brunos_hwinfo *hw, char *out, size_t cap) {
+    if (hw->ac97_ok) {
+        (void)snprintf(out, cap, "Intel ICH AC97 (%u Hz)", hw->ac97_rate);
+        return true;
+    }
+    if (hw->noaudio) {
+        return false;
+    }
+    for (uint32_t i = 0; i < hw->pci_count; i++) {
+        const struct brunos_pci_entry *p = &hw->pci[i];
+        if (p->class_code == 0x04u && (p->subclass == 0x01u || p->subclass == 0x03u)) {
+            (void)snprintf(out, cap, "%s %s [%04X:%04X]",
+                           pci_vendor_name(p->vendor_id),
+                           (p->subclass == 0x03u) ? "HD Audio" : "AC97",
+                           p->vendor_id, p->device_id);
+            return true;
+        }
+    }
+    return false;
+}
+
+static void strip_brand_at(const char *brand, char *out, size_t cap) {
+    size_t len = 0;
+    for (const char *p = brand; *p != '\0' && len + 1 < cap; p++) {
+        if (*p == '@') {
+            break;
+        }
+        out[len++] = *p;
+    }
+    while (len > 0 && out[len - 1] == ' ') {
+        len--;
+    }
+    out[len] = '\0';
+}
+
 static void cmd_fetch(int out_fd) {
     struct brunos_sysinfo info;
     if (sysinfo(&info) < 0) {
@@ -715,28 +820,124 @@ static void cmd_fetch(int out_fd) {
         return;
     }
 
-    uint64_t secs = info.uptime_ms / 1000ULL;
-    uint64_t mins = secs / 60ULL;
-    uint64_t hrs  = mins / 60ULL;
-    uint64_t total_mib = (info.total_pages * info.page_size) / (1024ULL * 1024ULL);
-    uint64_t used_mib  = ((info.total_pages - info.free_pages) * info.page_size) / (1024ULL * 1024ULL);
-    const char *layout = (info.kbd_layout == 0) ? "ABNT2" : "US";
+    struct brunos_hwinfo *hw = (struct brunos_hwinfo *)malloc(sizeof(*hw));
+    if (hw == NULL) {
+        write_err("fetch", "out of memory", -1);
+        return;
+    }
+    if (hwinfo_get(hw) < 0) {
+        free(hw);
+        write_err("fetch", "hwinfo failed", -1);
+        return;
+    }
 
-    out_printf(out_fd,
-        "\x1b[96m  ####  #### \x1b[0m   \x1b[96mBrunOS 64\x1b[0m\n"
-        "\x1b[96m  ####  #### \x1b[0m   -----------------------------\n"
-        "\x1b[94m  ####  #### \x1b[0m   OS         : BrunOS 64 (x86_64)\n"
-        "\x1b[94m  ####  #### \x1b[0m   Bootloader : %s\n"
-        "\x1b[96m             \x1b[0m   Uptime     : %02lu:%02lu:%02lu\n"
-        "\x1b[96m  BrunOS 64  \x1b[0m   Resolution : %lux%lux%u\n"
-        "\x1b[94m             \x1b[0m   Memory     : %lu MiB / %lu MiB\n"
-        "\x1b[94m             \x1b[0m   Keyboard   : %s (F2 to toggle)\n"
-        "                Shell      : brunsh (Ring 3)\n",
-        info.bootloader,
-        hrs, mins % 60ULL, secs % 60ULL,
-        info.fb_width, info.fb_height, info.fb_bpp,
-        used_mib, total_mib,
-        layout);
+    static const char *const logo_lines[5] = {
+        "\x1b[97m####### \x1b[0m",
+        "\x1b[97m##    ##\x1b[0m",
+        "\x1b[96m####### \x1b[0m",
+        "\x1b[94m##    ##\x1b[0m",
+        "\x1b[94m####### \x1b[0m",
+    };
+
+    char lines[20][144];
+    int nlines = 0;
+
+    (void)snprintf(lines[nlines++], sizeof(lines[0]), "\x1b[1;96mBrunOS\x1b[0m");
+    (void)snprintf(lines[nlines++], sizeof(lines[0]), "------");
+    (void)snprintf(lines[nlines++], sizeof(lines[0]),
+                   "\x1b[94mOS\x1b[0m: BrunOS x86_64");
+    (void)snprintf(lines[nlines++], sizeof(lines[0]),
+                   "\x1b[94mKernel\x1b[0m: BrunOS %s",
+                   hw->kernel_version[0] ? hw->kernel_version : "0.1.0");
+
+    char upbuf[64];
+    fmt_uptime_ff(info.uptime_ms, upbuf, sizeof(upbuf));
+    (void)snprintf(lines[nlines++], sizeof(lines[0]),
+                   "\x1b[94mUptime\x1b[0m: %s", upbuf);
+    (void)snprintf(lines[nlines++], sizeof(lines[0]),
+                   "\x1b[94mShell\x1b[0m: brunsh");
+    (void)snprintf(lines[nlines++], sizeof(lines[0]),
+                   "\x1b[94mDisplay\x1b[0m: %lux%lu @ %ubpp",
+                   hw->fb_width, hw->fb_height, hw->fb_bpp);
+
+    if (hw->gui_active) {
+        (void)snprintf(lines[nlines++], sizeof(lines[0]),
+                       "\x1b[94mDesktop\x1b[0m: BrunOS Desktop");
+        (void)snprintf(lines[nlines++], sizeof(lines[0]),
+                       "\x1b[94mWM\x1b[0m: BrunOS Compositor");
+    }
+
+    char cpu_clean[56];
+    strip_brand_at(hw->cpu_brand, cpu_clean, sizeof(cpu_clean));
+    if (cpu_clean[0] == '\0') {
+        strncpy(cpu_clean, hw->cpu_vendor, sizeof(cpu_clean) - 1);
+        cpu_clean[sizeof(cpu_clean) - 1] = '\0';
+    }
+    if (hw->cpu_mhz > 0) {
+        uint32_t ghz_w = hw->cpu_mhz / 1000u;
+        uint32_t ghz_f = (hw->cpu_mhz % 1000u) / 10u;
+        (void)snprintf(lines[nlines++], sizeof(lines[0]),
+                       "\x1b[94mCPU\x1b[0m: %s (%u) @ %u.%02u GHz",
+                       cpu_clean, hw->logical_cpus, ghz_w, ghz_f);
+    } else {
+        (void)snprintf(lines[nlines++], sizeof(lines[0]),
+                       "\x1b[94mCPU\x1b[0m: %s (%u)",
+                       cpu_clean, hw->logical_cpus);
+    }
+
+    char gpubuf[64];
+    if (format_gpu_name(hw, gpubuf, sizeof(gpubuf))) {
+        (void)snprintf(lines[nlines++], sizeof(lines[0]),
+                       "\x1b[94mGPU\x1b[0m: %s", gpubuf);
+    }
+
+    uint64_t total_bytes = hw->total_pages * hw->page_size;
+    uint64_t used_bytes  = (hw->total_pages >= hw->free_pages)
+                           ? ((hw->total_pages - hw->free_pages) * hw->page_size) : 0;
+    uint64_t mem_pct = (total_bytes > 0) ? ((used_bytes * 100ULL) / total_bytes) : 0;
+    char mb_used[24], mb_tot[24];
+    fmt_bytes_short(used_bytes, mb_used, sizeof(mb_used));
+    fmt_bytes_short(total_bytes, mb_tot, sizeof(mb_tot));
+    (void)snprintf(lines[nlines++], sizeof(lines[0]),
+                   "\x1b[94mMemory\x1b[0m: %s / %s (\x1b[92m%lu%%\x1b[0m)",
+                   mb_used, mb_tot, mem_pct);
+
+    for (uint32_t i = 0; i < hw->fs_count && nlines < 16; i++) {
+        const struct brunos_fs_entry *fe = &hw->fs[i];
+        char du[24], dt[24];
+        fmt_bytes_short(fe->used_bytes, du, sizeof(du));
+        fmt_bytes_short(fe->total_bytes, dt, sizeof(dt));
+        uint64_t pct = (fe->total_bytes > 0)
+                       ? ((fe->used_bytes * 100ULL) / fe->total_bytes) : 0;
+        const char *pcol = (pct >= 85) ? "\x1b[91m" : ((pct >= 50) ? "\x1b[93m" : "\x1b[92m");
+        (void)snprintf(lines[nlines++], sizeof(lines[0]),
+                       "\x1b[94mDisk (%s)\x1b[0m: %s / %s (%s%lu%%\x1b[0m) - %s",
+                       fe->mount, du, dt, pcol, pct, fe->fstype);
+    }
+
+    char audiobuf[64];
+    if (nlines < 17 && format_audio_name(hw, audiobuf, sizeof(audiobuf))) {
+        (void)snprintf(lines[nlines++], sizeof(lines[0]),
+                       "\x1b[94mAudio\x1b[0m: %s", audiobuf);
+    }
+
+    /* Blank separator + 2 rows of 8 ANSI color palette blocks */
+    lines[nlines++][0] = '\0';
+    (void)snprintf(lines[nlines++], sizeof(lines[0]),
+                   "\x1b[40m   \x1b[41m   \x1b[42m   \x1b[43m   "
+                   "\x1b[44m   \x1b[45m   \x1b[46m   \x1b[47m   \x1b[0m");
+    (void)snprintf(lines[nlines++], sizeof(lines[0]),
+                   "\x1b[100m   \x1b[101m   \x1b[102m   \x1b[103m   "
+                   "\x1b[104m   \x1b[105m   \x1b[106m   \x1b[107m   \x1b[0m");
+
+    int total_rows = (nlines > 5) ? nlines : 5;
+    for (int r = 0; r < total_rows; r++) {
+        const char *left = (r < 5) ? logo_lines[r] : "        ";
+        const char *right = (r < nlines) ? lines[r] : "";
+        out_printf(out_fd, "%s   %s\n", left, right);
+    }
+
+    free(hw);
 }
 
 static bool try_resolve_exec(const char *cmd, char out[VFS_PATH_MAX]) {
@@ -891,7 +1092,7 @@ static void execute_line(char *line) {
         }
         exit(code);
     } else if (strcmp(cmd, "reboot") == 0) {
-        write_str(1, "Rebooting BrunOS 64...\n");
+        write_str(1, "Rebooting BrunOS...\n");
         (void)reboot();
     } else {
         char exec_path[VFS_PATH_MAX];
@@ -920,7 +1121,7 @@ static void execute_line(char *line) {
 
 int main(void) {
     (void)sys_sigint_ignore(1);
-    write_str(1, "\x1b[96mBrunOS 64\x1b[0m shell (\x1b[94mbrunsh\x1b[0m). Type 'help' for commands.\n\n");
+    write_str(1, "\x1b[96mBrunOS\x1b[0m shell (\x1b[94mbrunsh\x1b[0m). Type 'help' for commands.\n\n");
 
     char line[LINE_MAX];
     while (read_line(line)) {

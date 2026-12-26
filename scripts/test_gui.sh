@@ -158,7 +158,7 @@ screendump_png() {
 
 echo "=== Waiting for M11 GUI desktop ($QEMU_ACCEL) ==="
 wait_for_log "[GUI] Full-screen redraw"
-wait_for_log "[BrunOS 64] Booting into GUI desktop"
+wait_for_log "[BrunOS] Booting into GUI desktop"
 sleep 0.25
 
 # 1. Start Menu screenshot over clean desktop icons
@@ -168,7 +168,7 @@ screendump_png build/m11_desktop.ppm build/m11_desktop.png
 
 # 2. Launch About from Start Menu (item 3: y=562, shifted up by 8th menu item), capture, close via OK
 click_at 80 562
-wait_for_log "'About BrunOS 64'"
+wait_for_log "'About BrunOS'"
 sleep 0.25
 screendump_png build/m11_about.ppm build/m11_about.png
 click_at 650 450
@@ -314,7 +314,7 @@ for pat in \
     "PAT=WC" \
     "[OK] GUI compositor ready" \
     "[GUI] Full-screen redraw" \
-    "'About BrunOS 64'" \
+    "'About BrunOS'" \
     "'Terminal (brunsh)'" \
     "'Text Editor'" \
     "'File Manager'" \

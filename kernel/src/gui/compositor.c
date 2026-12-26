@@ -14,6 +14,7 @@
 #include "fs/vfs.h"
 #include "lib/font8x16.h"
 #include "lib/kprintf.h"
+#include "lib/logo.h"
 #include "lib/string.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
@@ -104,10 +105,11 @@ static const char *const g_cursor_shape[CURSOR_H] = {
 #define COL_WHITE        0x00FFFFFFu
 #define COL_TEXT_LIGHT   0x00E5E7EBu
 #define COL_TEXT_MUTED   0x0094A3B8u
-#define COL_TILE_1       0x00FFFFFFu
-#define COL_TILE_2       0x00B3E5FCu
-#define COL_TILE_3       0x0081D4FAu
-#define COL_TILE_4       0x00E1F5FEu
+#define COL_LOGO_0       0x00FFFFFFu
+#define COL_LOGO_1       0x00E1F5FEu
+#define COL_LOGO_2       0x00B3E5FCu
+#define COL_LOGO_3       0x0081D4FAu
+#define COL_LOGO_4       0x0038BDF8u
 
 struct g_rect {
     int32_t x, y, w, h;
@@ -471,10 +473,18 @@ static void bb_draw_text(int32_t x, int32_t y, const char *s, uint32_t fg, struc
 }
 
 static void bb_draw_logo(int32_t lx, int32_t ly, int32_t s, struct g_rect clip) {
-    bb_fill_rect((struct g_rect){ lx,         ly,         s, s }, COL_TILE_1, clip);
-    bb_fill_rect((struct g_rect){ lx + s + 2, ly,         s, s }, COL_TILE_2, clip);
-    bb_fill_rect((struct g_rect){ lx,         ly + s + 2, s, s }, COL_TILE_3, clip);
-    bb_fill_rect((struct g_rect){ lx + s + 2, ly + s + 2, s, s }, COL_TILE_4, clip);
+    static const uint32_t row_cols[BRUNOS_LOGO_H] = {
+        COL_LOGO_0, COL_LOGO_1, COL_LOGO_2, COL_LOGO_3, COL_LOGO_4
+    };
+    for (int r = 0; r < BRUNOS_LOGO_H; r++) {
+        const char *row = BRUNOS_LOGO_B[r];
+        for (int c = 0; c < BRUNOS_LOGO_W; c++) {
+            if (row[c] == '#') {
+                bb_fill_rect((struct g_rect){ lx + c * s, ly + r * s, s, s },
+                             row_cols[r], clip);
+            }
+        }
+    }
 }
 
 static struct g_rect desktop_icon_rect(int idx) {
@@ -556,11 +566,18 @@ static void bb_draw_desktop_icon(int idx, struct g_rect clip) {
         bb_fill_rect((struct g_rect){ ix + 8, iy + 19, 16, 2 }, 0x00475569u, clip);
         bb_fill_rect((struct g_rect){ ix + 8, iy + 25, 20, 2 }, 0x00475569u, clip);
     } else if (idx == 3) {
-        /* About icon: original 4-tile BrunOS logo */
-        bb_fill_rect((struct g_rect){ ix + 2,  iy + 1,  15, 15 }, COL_TILE_1, clip);
-        bb_fill_rect((struct g_rect){ ix + 19, iy + 1,  15, 15 }, COL_TILE_2, clip);
-        bb_fill_rect((struct g_rect){ ix + 2,  iy + 18, 15, 15 }, COL_TILE_3, clip);
-        bb_fill_rect((struct g_rect){ ix + 19, iy + 18, 15, 15 }, COL_TILE_4, clip);
+        /* About icon: flat blue tile with original BrunOS block "B" logo */
+        bb_fill_rect((struct g_rect){ ix + 1, iy,     34, 34 }, 0x000078D7u, clip);
+        bb_fill_rect((struct g_rect){ ix + 1, iy,     34, 2  }, 0x0038BDF8u, clip);
+        for (int r = 0; r < BRUNOS_LOGO_H; r++) {
+            const char *row = BRUNOS_LOGO_B[r];
+            for (int c = 0; c < BRUNOS_LOGO_W; c++) {
+                if (row[c] == '#') {
+                    bb_fill_rect((struct g_rect){ ix + 6 + c * 3, iy + 10 + r * 3, 3, 3 },
+                                 COL_WHITE, clip);
+                }
+            }
+        }
     } else if (idx == 4) {
         /* DOOM icon: flat crimson shield with stylized amber visor/skull */
         bb_fill_rect((struct g_rect){ ix + 1,  iy,      34, 34 }, 0x00991B1Bu, clip);
@@ -601,10 +618,10 @@ static void bb_draw_desktop(struct g_rect clip) {
     } else {
         bb_fill_rect(clip, g_desktop_color, clip);
         /* Subtle geometric corner accent on solid wallpaper. */
-        int32_t bx = g_sw - 180;
+        int32_t bx = g_sw - 140;
         int32_t by = g_sh - TASKBAR_H - 44;
-        bb_draw_logo(bx, by, 10, clip);
-        bb_draw_text(bx + 32, by + 3, "BrunOS 64", COL_DESKTOP_ACC, clip);
+        bb_draw_logo(bx, by, 4, clip);
+        bb_draw_text(bx + 42, by + 3, "BrunOS", COL_DESKTOP_ACC, clip);
     }
     for (int i = 0; i < DESKTOP_ICON_CNT; i++) {
         bb_draw_desktop_icon(i, clip);
@@ -700,8 +717,8 @@ static void bb_draw_taskbar(struct g_rect clip) {
     /* Start button */
     struct g_rect sb = start_btn_rect();
     bb_fill_rect(sb, g_start_open ? COL_START_OPEN : COL_START_BG, clip);
-    bb_draw_logo(12, tb.y + 10, 7, clip);
-    bb_draw_text(34, tb.y + 11, "Start", COL_WHITE, clip);
+    bb_draw_logo(9, tb.y + 12, 3, clip);
+    bb_draw_text(38, tb.y + 11, "Start", COL_WHITE, clip);
 
     /* Layout badge + Clock on the right */
     struct g_rect lb = layout_badge_rect();

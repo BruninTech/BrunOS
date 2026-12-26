@@ -168,7 +168,7 @@ mkdir -p build
 
 echo "=== Part A: GUI Terminal nested brunsh, stdin_echo, Ctrl+C & exit ==="
 start_qemu "$GUI_ISO"
-wait_for_log "[BrunOS 64] Booting into GUI desktop"
+wait_for_log "[BrunOS] Booting into GUI desktop"
 sleep 0.25
 
 click_at 56 60

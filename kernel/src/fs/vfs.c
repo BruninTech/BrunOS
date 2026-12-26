@@ -10,6 +10,7 @@
 #include "lib/kprintf.h"
 #include "lib/string.h"
 #include "mm/heap.h"
+#include "mm/pmm.h"
 #include "uapi/syscall.h"
 
 #define VFS_MAX_MOUNTS 4u
@@ -791,4 +792,40 @@ uint64_t vfs_open_file_count(void) {
     uint64_t count = g_open_files;
     spin_unlock_irqrestore(&g_vfs_lock, irq);
     return count;
+}
+
+uint32_t vfs_get_mount_stats(struct brunos_fs_entry *out, uint32_t max_entries) {
+    if (out == NULL || max_entries == 0) {
+        return 0;
+    }
+    uint32_t n = 0;
+    uint64_t irq = spin_lock_irqsave(&g_vfs_lock);
+    for (size_t i = 0; i < VFS_MAX_MOUNTS && n < max_entries; i++) {
+        const struct vfs_mount *m = &g_mounts[i];
+        if (!m->used) continue;
+        struct brunos_fs_entry *e = &out[n];
+        memset(e, 0, sizeof(*e));
+        strncpy(e->mount, m->prefix, sizeof(e->mount) - 1);
+        if (m->ops == ramfs_ops()) {
+            strcpy(e->fstype, "ramfs");
+            e->used_bytes = ramfs_used_bytes(m->fs_data);
+            e->total_bytes = pmm_total_usable_pages() * PAGE_SIZE;
+        } else if (m->ops == initrd_ops()) {
+            strcpy(e->fstype, "ustar");
+            uint64_t sz = initrd_used_bytes(m->fs_data);
+            e->used_bytes = sz;
+            e->total_bytes = sz;
+        } else if (m->ops == fat32_ops()) {
+            strcpy(e->fstype, "fat32");
+            uint64_t tot = fat32_total_bytes(m->fs_data);
+            uint64_t fre = fat32_free_bytes(m->fs_data);
+            e->total_bytes = tot;
+            e->used_bytes = (tot >= fre) ? (tot - fre) : 0;
+        } else {
+            strcpy(e->fstype, "vfs");
+        }
+        n++;
+    }
+    spin_unlock_irqrestore(&g_vfs_lock, irq);
+    return n;
 }

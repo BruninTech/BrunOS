@@ -126,7 +126,7 @@ timeout: 0
 verbose: yes
 default_entry: 1
 
-/BrunOS 64 Variant
+/BrunOS Variant
     protocol: limine
     path: boot():/boot/brunos64.elf
     cmdline: ${cmdline}
@@ -163,7 +163,7 @@ QEMU_PID=$!
 
 wait_for_log "[SAFE] Skipping ATA drive 0"
 wait_for_log "No BRUNOS64 volume found"
-wait_for_log "[BrunOS 64] Booting into GUI desktop"
+wait_for_log "[BrunOS] Booting into GUI desktop"
 sleep 0.35
 screendump_png "${USB_TEST_DIR}/usb_ram_only.ppm" "${USB_TEST_DIR}/usb_ram_only.png"
 cp "${USB_TEST_DIR}/usb_ram_only.png" "${ARTIFACT_DIR}/usb_ram_only.png"
@@ -204,7 +204,7 @@ for spec in \
     "56 60 'Terminal (brunsh)'" \
     "56 146 'File Manager'" \
     "56 232 'Text Editor'" \
-    "56 318 'About BrunOS 64'" \
+    "56 318 'About BrunOS'" \
     "56 404 'DOOM Launcher'" \
     "56 490 'Music Player'"; do
     read -r ix iy pat <<< "$spec"
@@ -220,7 +220,7 @@ for spec in \
         click_at 708 114
     elif [[ "$pat" == "Text Editor" ]]; then
         click_at 788 94
-    elif [[ "$pat" == "About BrunOS 64" ]]; then
+    elif [[ "$pat" == "About BrunOS" ]]; then
         mon_cmd "sendkey esc"
     elif [[ "$pat" == "DOOM Launcher" ]]; then
         mon_cmd "sendkey esc"
@@ -262,7 +262,7 @@ qemu-system-x86_64 $QEMU_ACCEL -m 512M -cdrom "$GUI_ISO" \
 QEMU_PID=$!
 wait_for_log "[SAFE] Skipping ATA drive 0"
 wait_for_log "Verified FAT32 volume label 'BRUNOS64' on ATA drive 1"
-wait_for_log "[BrunOS 64] Booting into GUI desktop"
+wait_for_log "[BrunOS] Booting into GUI desktop"
 cleanup
 FOREIGN_SHA_DUAL="$(sha256sum "$FOREIGN_DISK" | awk '{print $1}')"
 if [[ "$FOREIGN_SHA_BEFORE" != "$FOREIGN_SHA_DUAL" ]]; then
@@ -288,7 +288,7 @@ QEMU_PID=$!
 wait_for_log "[SAFE] Safe mode active: disk & audio probing disabled"
 wait_for_log "Disk probing disabled (nodisk/safe mode)"
 wait_for_log "Audio probing skipped (safe/noaudio mode)"
-wait_for_log "[BrunOS 64] Booting into GUI desktop"
+wait_for_log "[BrunOS] Booting into GUI desktop"
 cleanup
 echo "PASS: Safe mode skipped both disk and audio probing!"
 
@@ -323,7 +323,7 @@ qemu-system-x86_64 $QEMU_ACCEL -m 6G -smp 4 -cdrom "$GUI_ISO" \
     -boot d -display none -serial "file:${SERIAL_LOG}" \
     -monitor "unix:${MON_SOCK},server,nowait" -no-reboot -no-shutdown &
 QEMU_PID=$!
-wait_for_log "[BrunOS 64] Booting into GUI desktop" 30
+wait_for_log "[BrunOS] Booting into GUI desktop" 30
 grep -qF "[OK] AC97 audio ready" "$SERIAL_LOG"
 cleanup
 echo "PASS: GUI desktop booted cleanly with -m 6G -smp 4 + AC97!"
@@ -341,7 +341,7 @@ for res in 800x600x32 1280x720x32 1920x1080x32; do
         -boot d -display none -serial "file:${SERIAL_LOG}" \
         -monitor "unix:${MON_SOCK},server,nowait" -no-reboot -no-shutdown &
     QEMU_PID=$!
-    wait_for_log "[BrunOS 64] Booting into GUI desktop"
+    wait_for_log "[BrunOS] Booting into GUI desktop"
     sleep 0.25
     dims="${res%x32}"
     grep -qF "Framebuffer  : ${dims}x32" "$SERIAL_LOG"
@@ -373,7 +373,7 @@ qemu-system-x86_64 $QEMU_ACCEL -m 512M \
     -boot c -display none -serial "file:${SERIAL_LOG}" \
     -monitor "unix:${MON_SOCK},server,nowait" -no-reboot -no-shutdown &
 QEMU_PID=$!
-wait_for_log "[BrunOS 64] Booting into GUI desktop" 30
+wait_for_log "[BrunOS] Booting into GUI desktop" 30
 cleanup
 echo "PASS: ${USB_IMG} booted cleanly as raw Legacy BIOS HDD!"
 
@@ -387,7 +387,7 @@ qemu-system-x86_64 $QEMU_ACCEL -m 512M \
     -display none -serial "file:${SERIAL_LOG}" \
     -monitor "unix:${MON_SOCK},server,nowait" -no-reboot -no-shutdown &
 QEMU_PID=$!
-wait_for_log "[BrunOS 64] Booting into GUI desktop" 30
+wait_for_log "[BrunOS] Booting into GUI desktop" 30
 cleanup
 echo "PASS: ${USB_IMG} booted cleanly as QEMU USB mass storage!"
 

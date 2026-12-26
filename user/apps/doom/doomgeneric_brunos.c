@@ -294,7 +294,7 @@ int main(int argc, char **argv) {
     }
     doom_argv[doom_argc] = NULL;
 
-    printf("[DOOM] Starting BrunOS 64 DOOM (scale=%dx, iwad=/initrd/DOOM.WAD, cfg=%s)\n",
+    printf("[DOOM] Starting BrunOS DOOM (scale=%dx, iwad=/initrd/DOOM.WAD, cfg=%s)\n",
            g_scale, cfg_file);
     doomgeneric_Create(doom_argc, doom_argv);
 

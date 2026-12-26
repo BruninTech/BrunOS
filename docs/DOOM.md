@@ -1,6 +1,6 @@
-# DOOM on BrunOS 64 — Research & Porting Plan
+# DOOM on BrunOS — Research & Porting Plan
 
-This document summarizes how [`ozkl/doomgeneric`](https://github.com/ozkl/doomgeneric) works based on inspecting the upstream source vendored in `vendor/doomgeneric/`, and lays out the porting plan for **Milestone 12** of BrunOS 64.
+This document summarizes how [`ozkl/doomgeneric`](https://github.com/ozkl/doomgeneric) works based on inspecting the upstream source vendored in `vendor/doomgeneric/`, and lays out the porting plan for **Milestone 12** of BrunOS.
 
 ---
 
@@ -20,7 +20,7 @@ This document summarizes how [`ozkl/doomgeneric`](https://github.com/ozkl/doomge
 ### Pixel Format & Resolution
 - Without `CMAP256`, `pixel_t` is `uint32_t`.
 - `i_video.c` defaults to `"rgba8888"` with `blue.offset = 0`, `green.offset = 8`, `red.offset = 16`, `transp.offset = 24` (`0x00RRGGBB`, little-endian BGRX in memory).
-- This matches BrunOS 64's `XRGB8888` window buffer format identically — no color conversion or byte swapping is required.
+- This matches BrunOS's `XRGB8888` window buffer format identically — no color conversion or byte swapping is required.
 - `DOOMGENERIC_RESX=320`, `DOOMGENERIC_RESY=200` keeps DOOM's native rendering fast and crisp. Scaling to `1x` (`320×200`), `2x` (`640×400`), or `3x` (`960×600`) is done with integer nearest-neighbor replication in `DG_DrawFrame()`.
 
 ### Sound
@@ -32,7 +32,7 @@ This document summarizes how [`ozkl/doomgeneric`](https://github.com/ozkl/doomge
 
 Implemented in `user/apps/doom/doomgeneric_brunos.c` using **only** the existing Milestone 10 window API (`win_create`, `win_destroy`, `win_present`, `win_poll_event`):
 
-| Function | Role in BrunOS 64 |
+| Function | Role in BrunOS |
 | --- | --- |
 | `void DG_Init(void)` | Queries display resolution via `sysinfo()`, centers a `320*scale × 200*scale` window (`1x/2x/3x`, all fitting on `1024×768`), registers an `atexit` cleanup handler to call `win_destroy()`, and initializes timing & key state. |
 | `void DG_DrawFrame(void)` | Blits native `320×200` `DG_ScreenBuffer` to the window's shared `XRGB8888` pixel buffer using fast integer nearest-neighbor scaling (`1x`: `memcpy`; `2x`: 64-bit pixel doubling + row `memcpy`; `3x`: triple-pixel write + two row `memcpy`s), calls `win_present(win.id, NULL)`, and periodically logs measured FPS (`[DOOM] scale=%dx (%ux%u) fps=%u.%u (%u frames / %lu ms)`). |

@@ -96,7 +96,7 @@ static void render(void) {
     gfx_fill_rect(&g_win, 28, 34, 14, 9, BG);
     gfx_fill_rect(&g_win, 31, 37, 8, 4, 0x00F59E0Bu);
 
-    gfx_draw_text(&g_win, 66, 16, "DOOM for BrunOS 64", WHITE, HEADER_BG);
+    gfx_draw_text(&g_win, 66, 16, "DOOM for BrunOS", WHITE, HEADER_BG);
     gfx_draw_text(&g_win, 66, 36, "doomgeneric  |  Ring 3  |  35 tics/s", AMBER, HEADER_BG);
 
     /* WAD status row */

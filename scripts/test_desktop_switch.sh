@@ -127,13 +127,13 @@ screendump_png() {
 }
 
 echo "=== Waiting for GUI desktop ($QEMU_ACCEL) ==="
-wait_for_log "[BrunOS 64] Booting into GUI desktop"
+wait_for_log "[BrunOS] Booting into GUI desktop"
 sleep 0.25
 
 # 1. Open About (id=1) from desktop icon (56, 318)
 click_at 56 318
 click_at 56 318
-wait_for_log "'About BrunOS 64'"
+wait_for_log "'About BrunOS'"
 sleep 0.2
 
 # 2. Open Terminal (id=2) from desktop icon (56, 60)
@@ -152,7 +152,7 @@ screendump_png build/p2_easter_egg.ppm build/p2_easter_egg.png
 click_at 40 748
 sleep 0.15
 click_at 80 670
-wait_for_log "[BrunOS 64] Booting into brunsh (Ring 3)"
+wait_for_log "[BrunOS] Booting into brunsh (Ring 3)"
 sleep 0.3
 screendump_png build/p2_text_brunsh.ppm build/p2_text_brunsh.png
 

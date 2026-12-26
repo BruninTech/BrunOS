@@ -1,7 +1,7 @@
-# BrunOS 64 — Architecture & Plan
+# BrunOS — Architecture & Plan
 
 ## Overview
-BrunOS 64 is a hobby x86_64 operating system written from scratch in freestanding C (with NASM assembly only where required), booting on Legacy BIOS via Limine (`v12.12.0`, Limine boot protocol).
+BrunOS is a hobby x86_64 operating system written from scratch in freestanding C (with NASM assembly only where required), booting on Legacy BIOS via Limine (`v12.12.0`, Limine boot protocol).
 
 ## Hard Rules
 - No Linux, BSD, Darwin, or other existing kernel code.

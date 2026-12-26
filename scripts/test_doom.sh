@@ -132,8 +132,8 @@ screendump_png() {
     fi
 }
 
-echo "=== Waiting for BrunOS 64 GUI desktop ($QEMU_ACCEL) ==="
-wait_for_log "[BrunOS 64] Booting into GUI desktop"
+echo "=== Waiting for BrunOS GUI desktop ($QEMU_ACCEL) ==="
+wait_for_log "[BrunOS] Booting into GUI desktop"
 sleep 0.25
 
 # 1. Open Start Menu and launch DOOM Launcher (item 4: y=598)
@@ -283,7 +283,7 @@ cat "$SERIAL_LOG"
 echo "==========================="
 
 for pat in \
-    "[DOOM] Starting BrunOS 64 DOOM" \
+    "[DOOM] Starting BrunOS DOOM" \
     "[DOOM] Window created: 960x600 (scale=3x)" \
     "[DOOM] Window created: 640x400 (scale=2x)" \
     "[DOOM] scale=3x" \

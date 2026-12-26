@@ -26,6 +26,7 @@
 #include "gui/compositor.h"
 #include "lib/font8x16.h"
 #include "lib/kprintf.h"
+#include "lib/logo.h"
 #include "lib/string.h"
 #include "mm/heap.h"
 #include "mm/mm_test.h"
@@ -276,22 +277,14 @@ static void draw_card_frame(struct ui_rect r, const char *title) {
 
 static void draw_header(void) {
     uint64_t w = fb_width();
-    uint32_t tile_tl = fb_pack_rgb(0xFF, 0xFF, 0xFF);
-    uint32_t tile_tr = fb_pack_rgb(0xB3, 0xE5, 0xFC);
-    uint32_t tile_bl = fb_pack_rgb(0x81, 0xD4, 0xFA);
     uint32_t tile_br = fb_pack_rgb(0xE1, 0xF5, 0xFE);
 
     fb_fill_rect(0, 0, w, 48, g_ui.c.bar_bg);
     fb_fill_rect(0, 48, w, 2, g_ui.c.bar_accent);
 
-    uint64_t lx = 24;
-    uint64_t ly = 12;
-    fb_fill_rect(lx,      ly,      10, 10, tile_tl);
-    fb_fill_rect(lx + 13, ly,      10, 10, tile_tr);
-    fb_fill_rect(lx,      ly + 13, 10, 10, tile_bl);
-    fb_fill_rect(lx + 13, ly + 13, 10, 10, tile_br);
+    logo_draw_fb_graded(20, 14, 4);
 
-    fb_draw_string(58, 16, "BrunOS 64  |  PS/2 Input Test", g_ui.c.white, g_ui.c.bar_bg);
+    fb_draw_string(62, 16, "BrunOS  |  PS/2 Input Test", g_ui.c.white, g_ui.c.bar_bg);
 
     char badge[32];
     ksnprintf(badge, sizeof(badge), "[%s]  Milestone 8", kbd_layout_name(kbd_get_layout()));
@@ -707,21 +700,14 @@ static void draw_shell_header(void) {
     uint32_t bar_bg     = fb_pack_rgb(0x00, 0x78, 0xD7);
     uint32_t bar_accent = fb_pack_rgb(0x00, 0xA4, 0xEF);
     uint32_t white      = fb_pack_rgb(0xFF, 0xFF, 0xFF);
-    uint32_t tile_tr    = fb_pack_rgb(0xB3, 0xE5, 0xFC);
-    uint32_t tile_bl    = fb_pack_rgb(0x81, 0xD4, 0xFA);
     uint32_t tile_br    = fb_pack_rgb(0xE1, 0xF5, 0xFE);
 
     fb_fill_rect(0, 0, w, 44, bar_bg);
     fb_fill_rect(0, 44, w, 2, bar_accent);
 
-    uint64_t lx = 20;
-    uint64_t ly = 11;
-    fb_fill_rect(lx,      ly,      9, 9, white);
-    fb_fill_rect(lx + 12, ly,      9, 9, tile_tr);
-    fb_fill_rect(lx,      ly + 12, 9, 9, tile_bl);
-    fb_fill_rect(lx + 12, ly + 12, 9, 9, tile_br);
+    logo_draw_fb_graded(18, 14, 3);
 
-    fb_draw_string(52, 14, "BrunOS 64  |  brunsh", white, bar_bg);
+    fb_draw_string(52, 14, "BrunOS  |  brunsh", white, bar_bg);
 
     char badge[40];
     ksnprintf(badge, sizeof(badge), "[%s]  F2: Layout", kbd_layout_name(kbd_get_layout()));
@@ -739,7 +725,7 @@ static bool run_shell_mode(void) {
     console_init(16, 60, fg, bg);
     tty_set_screen_enabled(true);
 
-    serial_puts("[BrunOS 64] Booting into brunsh (Ring 3)\n");
+    serial_puts("[BrunOS] Booting into brunsh (Ring 3)\n");
     int64_t shell_pid = process_spawn_path("/initrd/bin/brunsh.elf", 0, NULL);
     if (shell_pid < 0) {
         kprintf("[FATAL] Failed to spawn /initrd/bin/brunsh.elf (%ld)\n", shell_pid);
@@ -785,7 +771,7 @@ static void run_gui_mode(void) {
     gui_init();
     gui_benchmark_full_redraw();
 
-    serial_puts("[BrunOS 64] Booting into GUI desktop\n");
+    serial_puts("[BrunOS] Booting into GUI desktop\n");
 
     for (;;) {
         while (!gui_wants_shell()) {
@@ -843,7 +829,8 @@ static void run_hwinfo_mode(void) {
     fb_clear(bg);
     fb_fill_rect(0, 0, w, 46, bar);
     fb_fill_rect(0, 44, w, 2, acc);
-    fb_draw_string(20, 14, "BrunOS 64  |  Hardware Info (Real PC Diagnostics)", white, bar);
+    logo_draw_fb_graded(18, 15, 3);
+    fb_draw_string(52, 14, "BrunOS  |  Hardware Info (Real PC Diagnostics)", white, bar);
 
     uint64_t y = 60;
     char line[160];
@@ -959,7 +946,8 @@ static void draw_inputdiag_screen(const struct brunos_input_diag *d) {
     fb_clear(bg);
     fb_fill_rect(0, 0, w, 44, bar);
     fb_fill_rect(0, 42, w, 2, acc);
-    fb_draw_string(20, 13, "BrunOS 64  |  Input Diagnostics (PS/2 Raw Packets & Errors)", white, bar);
+    logo_draw_fb_graded(18, 14, 3);
+    fb_draw_string(52, 13, "BrunOS  |  Input Diagnostics (PS/2 Raw Packets & Errors)", white, bar);
 
     char line[160];
     uint64_t y = 56;
@@ -1184,7 +1172,7 @@ static void init_thread(void *arg) {
 
 void kmain(void) {
     serial_init();
-    serial_puts("[BrunOS 64] Kernel entry reached (x86_64 long mode)\n");
+    serial_puts("[BrunOS] Kernel entry reached (x86_64 long mode)\n");
 
     if (!LIMINE_BASE_REVISION_SUPPORTED(limine_base_revision)) {
         serial_puts("[FATAL] Limine base revision not supported.\n");
@@ -1212,7 +1200,7 @@ void kmain(void) {
         halt_forever();
     }
 
-    kprintf("=== BrunOS 64 Verbose Boot Log ===\n");
+    kprintf("=== BrunOS Verbose Boot Log ===\n");
     kprintf("Framebuffer  : %lux%lux%u, pitch %lu bytes, addr %p\n",
             fb_width(), fb_height(), (unsigned)fb_bpp(), fb_pitch(), fb_address());
     kprintf("HHDM offset  : 0x%016lx\n", hhdm_request.response->offset);

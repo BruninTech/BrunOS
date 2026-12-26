@@ -37,7 +37,7 @@ static void render(void) {
     gfx_fill_rect(&g_win, 0, 0, WIN_W, WIN_H, COL_BG);
     gfx_fill_rect(&g_win, 0, 0, WIN_W, 48, COL_HEADER);
     gfx_fill_rect(&g_win, 0, 46, WIN_W, 2, COL_ACCENT);
-    gfx_draw_text(&g_win, 16, 8,  "BrunOS 64 - Hardware Info", COL_WHITE, COL_HEADER);
+    gfx_draw_text(&g_win, 16, 8,  "BrunOS - Hardware Info", COL_WHITE, COL_HEADER);
     gfx_draw_text(&g_win, 16, 26,
                   g_hw.safe_mode ? "Mode: SAFE (no disk, no audio)" : "Mode: Normal",
                   g_hw.safe_mode ? COL_WARN : 0x00E1F5FEu, COL_HEADER);

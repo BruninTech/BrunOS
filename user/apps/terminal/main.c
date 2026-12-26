@@ -117,6 +117,7 @@ static void apply_sgr(void) {
         else if (p >= 40 && p <= 47) g_bg = ansi_color(p - 40, 0);
         else if (p == 49) g_bg = DEF_BG;
         else if (p >= 90 && p <= 97) g_fg = ansi_color(p - 90, 1);
+        else if (p >= 100 && p <= 107) g_bg = ansi_color(p - 100, 1);
     }
 }
 

@@ -14,17 +14,31 @@
 #define FG      0x00E5E7EBu
 #define MUTED   0x0094A3B8u
 
+static const char *const ABOUT_LOGO_B[5] = {
+    "####### ",
+    "##    ##",
+    "####### ",
+    "##    ##",
+    "####### "
+};
+
 static void draw_about(const struct win_info *win) {
     gfx_fill_rect(win, 0, 0, (int32_t)win->width, (int32_t)win->height, BG);
 
-    /* Flat Windows 8.1-styled header banner with 4-tile logo */
+    /* Flat Windows 8.1-styled header banner with BrunOS block "B" logo */
     gfx_fill_rect(win, 0, 0, (int32_t)win->width, 64, HEADER);
     gfx_fill_rect(win, 0, 64, (int32_t)win->width, 2, ACCENT);
-    gfx_fill_rect(win, 20, 14, 16, 16, WHITE);
-    gfx_fill_rect(win, 39, 14, 16, 16, 0x00B3E5FCu);
-    gfx_fill_rect(win, 20, 33, 16, 16, 0x0081D4FAu);
-    gfx_fill_rect(win, 39, 33, 16, 16, 0x00E1F5FEu);
-    gfx_draw_text(win, 72, 16, "BrunOS 64", WHITE, HEADER);
+    static const uint32_t logo_cols[5] = {
+        WHITE, 0x00E1F5FEu, 0x00B3E5FCu, 0x0081D4FAu, 0x0038BDF8u
+    };
+    for (int r = 0; r < 5; r++) {
+        for (int c = 0; c < 8; c++) {
+            if (ABOUT_LOGO_B[r][c] == '#') {
+                gfx_fill_rect(win, 18 + c * 5, 19 + r * 5, 5, 5, logo_cols[r]);
+            }
+        }
+    }
+    gfx_draw_text(win, 72, 16, "BrunOS", WHITE, HEADER);
     gfx_draw_text(win, 72, 36, "Hobby x86_64 OS written from scratch", 0x00E1F5FEu, HEADER);
 
     /* System info card */
@@ -69,13 +83,13 @@ static void draw_about(const struct win_info *win) {
     gfx_draw_text(win, 190, 246, "Hardware Info", WHITE, 0x00263549u);
     gfx_fill_rect(win, 314, 240, 90, 28, HEADER);
     gfx_draw_text(win, 351, 246, "OK", WHITE, HEADER);
-    gfx_draw_text(win, 18, 246, "BrunOS 64 - OS", MUTED, BG);
+    gfx_draw_text(win, 18, 246, "BrunOS", MUTED, BG);
     gfx_draw_border(win, 0, 0, (int32_t)win->width, (int32_t)win->height, BORDER);
 }
 
 int main(void) {
     struct win_info win;
-    if (win_create(290, 170, 420, 280, "About BrunOS 64", &win) < 0) {
+    if (win_create(290, 170, 420, 280, "About BrunOS", &win) < 0) {
         return 1;
     }
 

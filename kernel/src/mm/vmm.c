@@ -495,7 +495,7 @@ void vmm_init(const struct limine_memmap_response *memmap,
         kernel_panic("VMM init failed: cannot allocate kernel GUI PDPT");
     }
 
-    /* 4. Switch CPU to BrunOS 64's own page tables. */
+    /* 4. Switch CPU to BrunOS's own page tables. */
     vmm_switch_space(&g_kernel_space);
 }
 

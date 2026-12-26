@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include "limine.h"
 #include "uapi/fs.h"
+#include "uapi/hwinfo.h"
 
 #define VFS_MAX_FDS 32u
 
@@ -69,5 +70,6 @@ int64_t vfs_kernel_size(struct vfs_file *file, uint64_t *out_size);
 void vfs_kernel_close(struct vfs_file *file);
 
 uint64_t vfs_open_file_count(void);
+uint32_t vfs_get_mount_stats(struct brunos_fs_entry *out, uint32_t max_entries);
 
 #endif

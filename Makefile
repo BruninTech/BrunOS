@@ -296,7 +296,7 @@ usb: $(KERNEL_ELF) $(INITRD_TAR) boot/limine-usb.conf $(LIMINE_TOOL)
 	@python3 -c 'import sys; p=sys.argv[1]; f=open(p,"r+b"); mbr=bytearray(f.read(512)); assert mbr[510:512]==b"\x55\xaa", "Missing MBR 0x55AA signature!"; mbr[446]=0x80 if mbr[446]==0x00 else mbr[446]; f.seek(0); f.write(mbr); f.close(); print(f"[OK] Verified MBR boot signature (0x55AA) and active flag (0x{mbr[446]:02x}) on {p}")' $(USB_IMG)
 	@echo ""
 	@echo "====================================================================="
-	@echo "  BrunOS 64 USB image ready: $(USB_IMG)"
+	@echo "  BrunOS USB image ready: $(USB_IMG)"
 	@echo "  (wall.png and music files are NOT included.)"
 	@echo ""
 	@echo "  To write it to a Legacy BIOS USB flash drive (BE VERY CAREFUL):"

@@ -229,7 +229,7 @@ mcopy -o -i "$WALL_DISK" "${TMP_DIR}/d_sample.jpg" ::/Pictures/d_sample.jpg
 
 echo "=== 4. Boot 1: Right-click context menu & solid color ==="
 start_qemu
-wait_for_log "[BrunOS 64] Booting into GUI desktop"
+wait_for_log "[BrunOS] Booting into GUI desktop"
 sleep 0.25
 
 right_click_at 600 300
@@ -256,7 +256,7 @@ cleanup
 echo "=== 5. Boot 2: Solid persistence, bad/huge/BMP/JPEG/wall.png ==="
 start_qemu
 wait_for_log "[GUI] Restored solid wallpaper 0x14532d"
-wait_for_log "[BrunOS 64] Booting into GUI desktop"
+wait_for_log "[BrunOS] Booting into GUI desktop"
 sleep 0.25
 screendump_png build/p3_solid_reboot.ppm build/p3_solid_reboot.png
 
@@ -307,7 +307,7 @@ cleanup
 echo "=== 6. Boot 3: Cached wall.png reboot persistence ==="
 start_qemu
 wait_for_log "[GUI] Restored cached wallpaper (1024x768) from /disk"
-wait_for_log "[BrunOS 64] Booting into GUI desktop"
+wait_for_log "[BrunOS] Booting into GUI desktop"
 sleep 0.25
 screendump_png build/p3_wall_reboot.ppm build/p3_wall_reboot.png
 cleanup

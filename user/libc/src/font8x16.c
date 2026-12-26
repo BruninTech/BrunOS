@@ -1,7 +1,7 @@
 #include "brunos/gui.h"
 
 /*
- * Original 8x16 monospace bitmap font for BrunOS 64.
+ * Original 8x16 monospace bitmap font for BrunOS.
  * Covers printable ASCII 0x20 (' ') through 0x7E ('~').
  * MSB (bit 7) is the leftmost pixel of each 8-pixel row.
  * Vertical metrics: cap height rows 3..12 (baseline at row 12),

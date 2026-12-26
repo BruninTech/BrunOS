@@ -7,6 +7,7 @@
 #include "drivers/serial.h"
 #include "gui/compositor.h"
 #include "lib/kprintf.h"
+#include "lib/logo.h"
 #include "proc/sched.h"
 
 static volatile int g_in_panic = 0;
@@ -95,15 +96,10 @@ static void draw_panic_banner(uint32_t *out_bg, uint32_t *out_fg,
         fb_fill_rect(0, 0, w, 48, bar_bg);
         fb_fill_rect(0, 48, w, 2, accent);
 
-        /* Original 4-tile geometric logo */
-        uint64_t lx = 24;
-        uint64_t ly = 12;
-        fb_fill_rect(lx,      ly,      10, 10, white);
-        fb_fill_rect(lx + 13, ly,      10, 10, muted);
-        fb_fill_rect(lx,      ly + 13, 10, 10, accent);
-        fb_fill_rect(lx + 13, ly + 13, 10, 10, white);
+        /* Original BrunOS block "B" logo */
+        logo_draw_fb_graded(20, 14, 4);
 
-        fb_draw_string(58, 16, "BrunOS 64  |  KERNEL PANIC", white, bar_bg);
+        fb_draw_string(62, 16, "BrunOS  |  KERNEL PANIC", white, bar_bg);
         console_init(24, 68, white, bg);
     }
 

@@ -519,3 +519,18 @@ static const struct vfs_fs_ops g_ramfs_ops = {
 const struct vfs_fs_ops *ramfs_ops(void) {
     return &g_ramfs_ops;
 }
+
+static uint64_t ramfs_sum_node(const struct ramfs_node *node) {
+    if (node == NULL) return 0;
+    uint64_t total = (node->type == VFS_TYPE_FILE) ? node->size : 0;
+    for (const struct ramfs_node *c = node->first_child; c != NULL; c = c->next_sibling) {
+        total += ramfs_sum_node(c);
+    }
+    return total;
+}
+
+uint64_t ramfs_used_bytes(void *fs_data) {
+    const struct ramfs *fs = (const struct ramfs *)fs_data;
+    if (fs == NULL || fs->root == NULL) return 0;
+    return ramfs_sum_node(fs->root);
+}
