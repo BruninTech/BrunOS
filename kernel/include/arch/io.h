@@ -37,6 +37,14 @@ static inline int cpuid_has_apic(void) {
     return (edx & (1u << 9)) != 0;
 }
 
+static inline int cpuid_has_pat(void) {
+    uint32_t eax, ebx, ecx, edx;
+    __asm__ volatile("cpuid"
+                     : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                     : "a"(1));
+    return (edx & (1u << 16)) != 0;
+}
+
 static inline uint64_t rdtsc(void) {
     uint32_t lo, hi;
     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));

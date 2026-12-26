@@ -872,8 +872,9 @@ void kmain(void) {
 
     vmm_init(memmap_request.response, exec_addr_request.response, fb,
              hhdm_request.response->offset);
-    kprintf("[OK] VMM active: own CR3=0x%016lx, kernel W^X, NX=%s\n",
-            vmm_cr3(), vmm_nx_enabled() ? "on" : "off");
+    kprintf("[OK] VMM active: own CR3=0x%016lx, kernel W^X, NX=%s, PAT=%s\n",
+            vmm_cr3(), vmm_nx_enabled() ? "on" : "off",
+            vmm_pat_wc_enabled() ? "WC" : "off");
 
     heap_init(256u * 1024u);
     kprintf("[OK] Heap ready at 0x%016lx (%lu KiB initial, %lu B free)\n",

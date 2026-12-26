@@ -368,10 +368,21 @@ static void bb_fill_rect(struct g_rect r, uint32_t color, struct g_rect clip) {
     if (!rect_intersect(r, clip, &cr)) {
         return;
     }
+    uint64_t pair = (uint64_t)color | ((uint64_t)color << 32);
+    size_t q = (size_t)cr.w >> 1;
+    int odd = cr.w & 1;
     for (int32_t y = cr.y; y < cr.y + cr.h; y++) {
-        uint32_t *row = g_backbuf + (int64_t)y * g_sw;
-        for (int32_t x = cr.x; x < cr.x + cr.w; x++) {
-            row[x] = color;
+        uint32_t *row = g_backbuf + (int64_t)y * g_sw + cr.x;
+        if (q > 0) {
+            uint64_t *d = (uint64_t *)row;
+            size_t cnt = q;
+            __asm__ volatile("rep stosq"
+                             : "+D"(d), "+c"(cnt)
+                             : "a"(pair)
+                             : "memory");
+        }
+        if (odd) {
+            row[cr.w - 1] = color;
         }
     }
 }

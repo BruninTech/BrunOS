@@ -17,7 +17,17 @@ rm -f "$SERIAL_LOG" "$MON_SOCK" \
       build/gui_start.ppm build/gui_start.png
 mkdir -p build
 
+if [[ -z "${QEMU_ACCEL:-}" ]]; then
+    if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+        QEMU_ACCEL="-accel kvm -cpu host"
+    else
+        QEMU_ACCEL="-accel tcg"
+    fi
+fi
+
+# shellcheck disable=SC2086
 qemu-system-x86_64 \
+    $QEMU_ACCEL \
     -m 512M \
     -cdrom "$ISO" \
     -display none \

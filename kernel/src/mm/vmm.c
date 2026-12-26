@@ -11,8 +11,10 @@
 #define PTE_ADDR_MASK 0x000FFFFFFFFFF000ULL
 #define PTE_PS_FLAG   (1ULL << 7)
 #define IA32_EFER_MSR 0xC0000080
+#define IA32_PAT_MSR  0x277u
 #define EFER_NXE      (1ULL << 11)
 #define CR0_WP        (1ULL << 16)
+#define PAT_TYPE_WC   0x01ULL
 
 /* Linker-exported section boundaries (4 KiB page-aligned). */
 extern char __limine_reqs_start[];
@@ -29,6 +31,7 @@ static struct vmm_space g_kernel_space;
 static struct vmm_space *g_active_space = NULL;
 static uint64_t g_hhdm_offset = 0;
 static uint64_t g_nx_mask = 0;
+static bool g_pat_wc = false;
 
 static inline uint64_t align_down(uint64_t val, uint64_t align) {
     return val & ~(align - 1ULL);
@@ -68,6 +71,10 @@ uint64_t vmm_cr3(void) {
 
 bool vmm_nx_enabled(void) {
     return g_nx_mask != 0;
+}
+
+bool vmm_pat_wc_enabled(void) {
+    return g_pat_wc;
 }
 
 static uint64_t *get_or_alloc_next_table(uint64_t *table, size_t index, bool user) {
@@ -344,6 +351,17 @@ void vmm_init(const struct limine_memmap_response *memmap,
     uint64_t efer = rdmsr(IA32_EFER_MSR);
     g_nx_mask = (efer & EFER_NXE) ? VMM_FLAG_NX : 0;
 
+    /* Program PAT entries 1 and 5 to Write-Combining (0x01) for framebuffer writes.
+     * Entry 0 stays WB (0x06); entries 2/3 stay UC-/UC. */
+    g_pat_wc = false;
+    if (cpuid_has_pat()) {
+        uint64_t pat = rdmsr(IA32_PAT_MSR);
+        pat = (pat & ~(0xFFULL << 8)) | (PAT_TYPE_WC << 8);
+        pat = (pat & ~(0xFFULL << 40)) | (PAT_TYPE_WC << 40);
+        wrmsr(IA32_PAT_MSR, pat);
+        g_pat_wc = true;
+    }
+
     g_kernel_space.pml4_phys = pmm_alloc_page_zeroed();
     if (g_kernel_space.pml4_phys == 0) {
         kernel_panic("VMM init failed: out of memory for kernel PML4");
@@ -351,6 +369,7 @@ void vmm_init(const struct limine_memmap_response *memmap,
 
     /* 1. Map HHDM regions (RW, NX). Keep bootloader-reclaimable memory mapped. */
     uint64_t rw_nx = VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_NX;
+    uint64_t fb_flags = rw_nx | (g_pat_wc ? VMM_FLAG_PWT : 0);
     uint64_t ro_nx = VMM_FLAG_PRESENT | VMM_FLAG_NX;
     uint64_t rx    = VMM_FLAG_PRESENT;
 
@@ -361,14 +380,15 @@ void vmm_init(const struct limine_memmap_response *memmap,
         }
         uint64_t p_start = align_down(e->base, PAGE_SIZE);
         uint64_t p_end   = align_up(e->base + e->length, PAGE_SIZE);
+        uint64_t mflags = (e->type == LIMINE_MEMMAP_FRAMEBUFFER) ? fb_flags : rw_nx;
         map_range(&g_kernel_space,
                   g_hhdm_offset + p_start,
                   g_hhdm_offset + p_end,
                   p_start,
-                  rw_nx);
+                  mflags);
     }
 
-    /* Ensure full framebuffer range is explicitly mapped in HHDM. */
+    /* Ensure full framebuffer range is explicitly mapped as Write-Combining (PAT=1). */
     uint64_t fb_virt = (uint64_t)(uintptr_t)fb->address;
     if (fb_virt >= g_hhdm_offset) {
         uint64_t fb_phys = fb_virt - g_hhdm_offset;
@@ -377,7 +397,7 @@ void vmm_init(const struct limine_memmap_response *memmap,
                   align_down(fb_virt, PAGE_SIZE),
                   align_up(fb_virt + fb_size, PAGE_SIZE),
                   align_down(fb_phys, PAGE_SIZE),
-                  rw_nx);
+                  fb_flags);
     }
 
     /* 2. Map kernel ELF sections with strict W^X permissions. */

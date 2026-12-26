@@ -43,6 +43,7 @@ uint64_t vmm_virt_to_phys(struct vmm_space *space, uint64_t virt);
 bool vmm_check_user_page(struct vmm_space *space, uint64_t virt, bool write);
 bool vmm_validate_user_range(struct vmm_space *space, const void *ptr, size_t len, bool write);
 bool vmm_nx_enabled(void);
+bool vmm_pat_wc_enabled(void);
 uint64_t vmm_cr3(void);
 
 #endif

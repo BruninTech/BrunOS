@@ -151,17 +151,19 @@ $(TEST_ISO): $(ISO)
 		$(TEST_ISO_ROOT) -o $(TEST_ISO)
 	$(LIMINE_TOOL) bios-install $(TEST_ISO)
 
+QEMU_ACCEL ?= $(shell if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then echo "-accel kvm -cpu host"; else echo "-accel tcg"; fi)
+
 run: $(ISO)
-	qemu-system-x86_64 -m 512M -cdrom $(ISO) -serial stdio -no-reboot
+	qemu-system-x86_64 $(QEMU_ACCEL) -m 512M -cdrom $(ISO) -serial stdio -no-reboot
 
 debug: $(ISO)
 	qemu-system-x86_64 -m 512M -cdrom $(ISO) -serial stdio \
 		-d int,cpu_reset -no-reboot -no-shutdown -s -S
 
 test: $(ISO) $(SHELL_ISO) $(TEST_ISO)
-	ISO=$(TEST_ISO) ./scripts/test_qemu.sh
-	./scripts/test_brunsh.sh $(SHELL_ISO)
-	./scripts/test_gui.sh $(ISO)
+	QEMU_ACCEL="$(QEMU_ACCEL)" ISO=$(TEST_ISO) ./scripts/test_qemu.sh
+	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_brunsh.sh $(SHELL_ISO)
+	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_gui.sh $(ISO)
 
 clean:
 	rm -rf build serial.log /tmp/brunos-mon.sock

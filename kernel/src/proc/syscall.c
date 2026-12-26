@@ -36,7 +36,7 @@
 
 /* Verify GDT selector order required by SYSCALL/SYSRET:
  *   STAR[47:32] = 0x08 -> CS=0x08, SS=0x10
- *   STAR[63:48] = 0x10 -> o64 sysret: CS=(0x10+16)|3=0x23, SS=(0x10+8)|3=0x1B */
+ *   STAR[63:48] = 0x13 -> o64 sysret: CS=0x13+16=0x23, SS=0x13+8=0x1B (RPL=3 on all CPUs) */
 _Static_assert(GDT_KERNEL_CODE == 0x08, "SYSCALL requires kernel code at 0x08");
 _Static_assert(GDT_KERNEL_DATA == 0x10, "SYSCALL requires kernel data at 0x10");
 _Static_assert(GDT_USER_DATA   == 0x18, "SYSRET requires user data at 0x18");
@@ -59,7 +59,7 @@ void syscall_init(void) {
     uint64_t efer = rdmsr(IA32_EFER_MSR);
     wrmsr(IA32_EFER_MSR, efer | EFER_SCE);
 
-    uint64_t star = ((uint64_t)0x10ULL << 48) | ((uint64_t)0x08ULL << 32);
+    uint64_t star = ((uint64_t)0x13ULL << 48) | ((uint64_t)0x08ULL << 32);
     wrmsr(IA32_STAR_MSR, star);
     wrmsr(IA32_LSTAR_MSR, (uint64_t)(uintptr_t)syscall_entry);
     wrmsr(IA32_FMASK_MSR, 0x4700ULL); /* Clear IF, DF, TF, NT on syscall entry */

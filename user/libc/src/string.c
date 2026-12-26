@@ -5,17 +5,40 @@
 void *memcpy(void *dest, const void *src, size_t n) {
     uint8_t *d = (uint8_t *)dest;
     const uint8_t *s = (const uint8_t *)src;
-    for (size_t i = 0; i < n; i++) {
-        d[i] = s[i];
+    size_t q = n >> 3;
+    size_t r = n & 7u;
+    if (q > 0) {
+        __asm__ volatile("rep movsq"
+                         : "+D"(d), "+S"(s), "+c"(q)
+                         :
+                         : "memory");
+    }
+    if (r > 0) {
+        __asm__ volatile("rep movsb"
+                         : "+D"(d), "+S"(s), "+c"(r)
+                         :
+                         : "memory");
     }
     return dest;
 }
 
 void *memset(void *s, int c, size_t n) {
-    uint8_t *p = (uint8_t *)s;
+    uint8_t *d = (uint8_t *)s;
     uint8_t val = (uint8_t)c;
-    for (size_t i = 0; i < n; i++) {
-        p[i] = val;
+    size_t q = n >> 3;
+    size_t r = n & 7u;
+    if (q > 0) {
+        uint64_t pat = (uint64_t)val * 0x0101010101010101ULL;
+        __asm__ volatile("rep stosq"
+                         : "+D"(d), "+c"(q)
+                         : "a"(pat)
+                         : "memory");
+    }
+    if (r > 0) {
+        __asm__ volatile("rep stosb"
+                         : "+D"(d), "+c"(r)
+                         : "a"(val)
+                         : "memory");
     }
     return s;
 }
@@ -24,10 +47,17 @@ void *memmove(void *dest, const void *src, size_t n) {
     uint8_t *d = (uint8_t *)dest;
     const uint8_t *s = (const uint8_t *)src;
     if (d == s || n == 0) return dest;
-    if (d < s) {
-        for (size_t i = 0; i < n; i++) d[i] = s[i];
-    } else {
-        for (size_t i = n; i > 0; i--) d[i - 1] = s[i - 1];
+    if (d < s || d >= s + n) return memcpy(dest, src, n);
+    size_t rem = n;
+    while (rem >= 8) {
+        rem -= 8;
+        uint64_t v;
+        memcpy(&v, s + rem, 8);
+        memcpy(d + rem, &v, 8);
+    }
+    while (rem > 0) {
+        rem--;
+        d[rem] = s[rem];
     }
     return dest;
 }
