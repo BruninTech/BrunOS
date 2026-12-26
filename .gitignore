@@ -1,7 +1,12 @@
-# Local game data (never commit)
+# Local game data and copyrighted assets (never commit)
 DOOM.WAD
 *.wad
 *.WAD
+wall.png
+
+# Persistent disk images
+brunos64-disk.img
+*.img
 
 # Build outputs and artifacts
 build/

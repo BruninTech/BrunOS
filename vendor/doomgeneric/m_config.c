@@ -2043,6 +2043,15 @@ float M_GetFloatVariable(char *name)
 static char *GetDefaultConfigDir(void)
 {
 #ifdef __BRUNOS__
+    FILE *t = fopen("/disk/doom/default.cfg", "r");
+    if (t != NULL) {
+        fclose(t);
+        return strdup("/disk/doom/");
+    }
+    const char *env_dir = getenv("DOOMCONFIGDIR");
+    if (env_dir != NULL && env_dir[0] != '\0') {
+        return strdup(env_dir);
+    }
     return strdup("/doom/");
 #else
     char *result = (char *)malloc(2);
@@ -2092,6 +2101,11 @@ char *M_GetSaveGameDir(char *iwadname)
 {
 #ifdef __BRUNOS__
     (void)iwadname;
+    const char *env_dir = getenv("DOOMCONFIGDIR");
+    if (env_dir != NULL && env_dir[0] != '\0') {
+        M_MakeDirectory((char *)env_dir);
+        return strdup(env_dir);
+    }
     M_MakeDirectory("/doom");
     return strdup("/doom/");
 #else

@@ -336,9 +336,16 @@ void srand(unsigned int seed) {
     g_rand_state = seed;
 }
 
+static int g_doom_use_disk = 0;
+
+void brunos_set_doom_dir_disk(int use_disk) {
+    g_doom_use_disk = use_disk;
+}
+
 char *getenv(const char *name) {
     if (name == NULL) return NULL;
-    if (strcmp(name, "HOME") == 0) return "/doom";
+    if (strcmp(name, "HOME") == 0) return g_doom_use_disk ? "/disk/doom" : "/doom";
+    if (strcmp(name, "DOOMCONFIGDIR") == 0) return g_doom_use_disk ? "/disk/doom/" : "/doom/";
     return NULL;
 }
 

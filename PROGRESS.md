@@ -11,7 +11,7 @@
     - `build/brunos64.iso` (default entry 1: `mode=gui`)
     - `build/brunos64-shell.iso` (entry 2: `mode=shell`)
     - `build/brunos64-test.iso` (entry 3: `mode=test`)
-  - `make test` runs all 4 suites: `test_qemu.sh` (`mode=test`), `test_brunsh.sh` (`mode=shell`), `test_gui.sh` (`mode=gui`), and `test_doom.sh` (`mode=gui`, DOOM).
+  - `make test` runs all 5 suites: `test_qemu.sh` (`mode=test`), `test_brunsh.sh` (`mode=shell`), `test_disk.sh` (ATA + FAT32 LFN persistence + `fsck.fat`), `test_gui.sh` (`mode=gui`), and `test_doom.sh` (`mode=gui`, DOOM).
 - **Milestones 1–9 (Verified)**
   - Legacy BIOS + Limine 12.12.0 (base rev 6), COM1 serial, dynamic framebuffer (`1024x768x32`), 8×16 font (ASCII + Latin-1 ABNT2 glyphs), `kprintf`/`ksnprintf`.
   - GDT + TSS (`IST1` for `#DF`), IDT, BSOD panic screen (`gui_force_unlock()` added so panic screens always render over GUI).
@@ -88,6 +88,13 @@
       - **`2x` (`640×400`)**: **`fps=35.0 tics=35.0 (70 frames, 70 tics / 2000 ms)`** steady.
       - Verified New Game (E1M1 Hangar), movement + pistol firing (`AMMO 50 → 48`), Save Game (`GAME SAVED.`, `/doom/doomsav0.dsg` 25,350 B), Load Game (restored `AMMO 48` mid–melt-wipe), config persistence (`/doom/default.cfg` 1,463 B, `/doom/doomgenericdoom.cfg` 2,948 B), focus-loss key release (`[DOOM] Focus lost: released 1 held key(s)`), clean close, and **exact zero leaks** after cleaning `/doom`: `wins=0 pmm=125433/125433 heap_used=5312/5312 heap_free=255712/255712 open_files=0`.
       - Screenshots visually inspected: `m12_launcher.png`, `m12_scale3x.png`, `m12_title.png`, `m12_e1m1_start.png`, `m12_action.png`, `m12_saved.png`, `m12_loaded.png`, `m12_doom_files.png`.
+- **Post-M12 Part 1: Persistent Storage (ATA + FAT32 LFN), Repo Hygiene & About Update (Verified)**
+  - **ATA/IDE PIO Driver (`kernel/include/drivers/ata.h`, `kernel/src/drivers/ata.c`, `arch/io.h`)**: probes primary/secondary master/slave, disables IRQs (`nIEN=1`), skips ATAPI, supports LBA28/LBA48, burst transfers up to 128 sectors, and issues `CACHE FLUSH` on write.
+  - **FAT32 with LFN (`kernel/include/fs/fat32.h`, `kernel/src/fs/fat32.c`, `vfs.c`)**: raw superfloppy & MBR support, full `fsck.fat`-compliant FAT mirror updates + FSInfo maintenance, zero-cluster empty files, `.`/`..` timestamps, UCS-2 LFN read/write/unlink/rename, unique `~N` SFNs, and $O(1)$ cluster cursor cache. Auto-mounts at `/disk` when an ATA disk is attached.
+  - **Persistent Disk Image (`scripts/ensure_disk.sh`, `Makefile`)**: `make run`/`make debug` create `brunos64-disk.img` (128 MiB FAT32) only if absent, never overwrite it, copy `wall.png` to `/disk/Pictures/wall.png` when present (build still works without it), and attach `-boot d` so SeaBIOS boots the ISO.
+  - **App Persistence & Polish**: DOOM stores config/saves in `/disk/doom/` when `/disk` is mounted (falling back to `/doom/`); Text Editor defaults Open/Save to `/disk/Notes/` and saves `/disk/System/editor.cfg`; About window updated to `"BrunOS 64 - Desktop OS"` with live `/disk` status.
+  - **Repo Hygiene**: Added `wall.png`, `brunos64-disk.img`, and `*.img` to `.gitignore`. Full git history audit (`git rev-list --all --objects`) confirmed neither `DOOM.WAD`, `wall.png`, nor any disk image was ever committed.
+  - **Verification (`scripts/test_disk.sh`)**: Boot 1 wrote LFN dirs/files, renamed, deleted, and copied `about.elf` (`152,432 B`); Boot 2 read everything back intact across reboot; `cmp` verified `bigcopy.bin` byte-for-byte; `fsck.fat -n -v` reported **0 errors** (`6 files, 303/129022 clusters`).
 
 ## Broken / Notes
 - `DOOM.WAD` is present in the project root and excluded from git via `.gitignore`.

@@ -13,6 +13,30 @@ static inline uint8_t inb(uint16_t port) {
     return ret;
 }
 
+static inline void outw(uint16_t port, uint16_t value) {
+    __asm__ volatile("outw %0, %1" : : "a"(value), "Nd"(port) : "memory");
+}
+
+static inline uint16_t inw(uint16_t port) {
+    uint16_t ret;
+    __asm__ volatile("inw %1, %0" : "=a"(ret) : "Nd"(port) : "memory");
+    return ret;
+}
+
+static inline void insw(uint16_t port, void *addr, uint64_t count) {
+    __asm__ volatile("cld; rep insw"
+                     : "+D"(addr), "+c"(count)
+                     : "d"(port)
+                     : "memory");
+}
+
+static inline void outsw(uint16_t port, const void *addr, uint64_t count) {
+    __asm__ volatile("cld; rep outsw"
+                     : "+S"(addr), "+c"(count)
+                     : "d"(port)
+                     : "memory");
+}
+
 static inline void io_wait(void) {
     outb(0x80, 0);
 }

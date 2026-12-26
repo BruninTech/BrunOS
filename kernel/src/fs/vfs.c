@@ -2,7 +2,9 @@
 
 #include "arch/panic.h"
 #include "arch/spinlock.h"
+#include "drivers/ata.h"
 #include "drivers/tty.h"
+#include "fs/fat32.h"
 #include "fs/initrd.h"
 #include "fs/ramfs.h"
 #include "lib/kprintf.h"
@@ -348,6 +350,25 @@ void vfs_init(const struct limine_module_response *mods) {
 
     kprintf("[OK] VFS ready: / (RAMFS rw), /initrd (initrd %lu B + DOOM.WAD %lu B ro)\n",
             (uint64_t)initrd_mod->size, (uint64_t)wad_mod->size);
+
+    ata_init();
+    if (ata_present()) {
+        void *fat_data = fat32_mount();
+        if (fat_data != NULL) {
+            if (ramfs_ops()->mkdir(ramfs_data, "/disk") == 0 &&
+                vfs_mount_register_locked("/disk", fat32_ops(), fat_data)) {
+                kprintf("[OK] Disk mounted at /disk (FAT32 LFN, %lu MiB total, %lu MiB free)\n",
+                        fat32_total_bytes(fat_data) / (1024ULL * 1024ULL),
+                        fat32_free_bytes(fat_data) / (1024ULL * 1024ULL));
+            } else {
+                kprintf("[WARN] Failed to mount FAT32 disk at /disk\n");
+            }
+        } else {
+            kprintf("[WARN] ATA disk present but no valid FAT32 volume found\n");
+        }
+    } else {
+        kprintf("[INFO] No ATA disk found; /disk not mounted\n");
+    }
 }
 
 int64_t vfs_open(struct vfs_file **fds, const char *path, uint32_t flags) {

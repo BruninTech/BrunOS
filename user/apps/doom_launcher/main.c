@@ -90,7 +90,11 @@ static void render(void) {
     gfx_draw_text(&g_win, 30, 228, "Space  : Use / Door      Shift: Run", FG, CARD_BG);
     gfx_draw_text(&g_win, 30, 248, "Alt    : Strafe          1-7  : Weapons", FG, CARD_BG);
     gfx_draw_text(&g_win, 30, 268, "Esc    : Menu            Enter: Select", FG, CARD_BG);
-    gfx_draw_text(&g_win, 30, 286, "Saves & config stored in /doom/ (RAMFS)", MUTED, CARD_BG);
+    struct vfs_stat disk_st;
+    bool has_disk = (stat("/disk", &disk_st) == 0);
+    gfx_draw_text(&g_win, 30, 286,
+                  has_disk ? "Saves & config stored in /disk/doom/" : "Saves & config stored in /doom/ (RAMFS)",
+                  has_disk ? OK_GREEN : MUTED, CARD_BG);
 
     /* Action buttons */
     draw_btn(18,  322, 204, 38, "Play DOOM", g_wad_ok ? PLAY_BG : BTN_BG,

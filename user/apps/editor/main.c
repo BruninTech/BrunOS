@@ -38,6 +38,36 @@ static int g_scroll_row = 0;
 static bool g_modified = false;
 static char g_path[VFS_PATH_MAX] = "";
 static char g_status[72] = "New file";
+static bool g_has_disk = false;
+
+static void save_editor_cfg(void) {
+    if (!g_has_disk) return;
+    int64_t fd = open("/disk/System/editor.cfg", O_CREAT | O_WRONLY | O_TRUNC);
+    if (fd < 0) return;
+    char buf[VFS_PATH_MAX + 32];
+    int n = snprintf(buf, sizeof(buf), "last_file=%s\n", g_path);
+    if (n > 0) (void)write((int)fd, buf, (size_t)n);
+    close((int)fd);
+}
+
+static void load_editor_cfg(char out_last[VFS_PATH_MAX]) {
+    out_last[0] = '\0';
+    if (!g_has_disk) return;
+    int64_t fd = open("/disk/System/editor.cfg", O_RDONLY);
+    if (fd < 0) return;
+    char buf[VFS_PATH_MAX + 32];
+    int64_t n = read((int)fd, buf, sizeof(buf) - 1);
+    close((int)fd);
+    if (n <= 0) return;
+    buf[n] = '\0';
+    if (strncmp(buf, "last_file=", 10) == 0) {
+        char *val = buf + 10;
+        size_t len = strlen(val);
+        while (len > 0 && (val[len - 1] == '\n' || val[len - 1] == '\r')) val[--len] = '\0';
+        strncpy(out_last, val, VFS_PATH_MAX - 1);
+        out_last[VFS_PATH_MAX - 1] = '\0';
+    }
+}
 
 static enum ui_mode g_mode = MODE_EDIT;
 static enum pending_act g_pending = ACT_NONE;
@@ -81,6 +111,7 @@ static void load_file(const char *path) {
     strncpy(g_path, path, VFS_PATH_MAX - 1);
     g_path[VFS_PATH_MAX - 1] = '\0';
     snprintf(g_status, sizeof(g_status), "Loaded %d B", g_len);
+    save_editor_cfg();
 }
 
 static bool save_file(const char *path) {
@@ -104,6 +135,7 @@ static bool save_file(const char *path) {
     g_path[VFS_PATH_MAX - 1] = '\0';
     g_modified = false;
     snprintf(g_status, sizeof(g_status), "Saved %d B", g_len);
+    save_editor_cfg();
     return true;
 }
 
@@ -246,7 +278,7 @@ static bool perform_pending(void) {
         g_text[0] = '\0'; g_path[0] = '\0'; g_modified = false;
         strcpy(g_status, "New file");
     } else if (act == ACT_OPEN) {
-        start_prompt(MODE_OPEN_PROMPT, g_path);
+        start_prompt(MODE_OPEN_PROMPT, (g_path[0] != '\0') ? g_path : (g_has_disk ? "/disk/Notes/" : ""));
     } else if (act == ACT_CLOSE) {
         return true; /* exit app */
     }
@@ -267,8 +299,20 @@ int main(int argc, char **argv) {
     if (win_create(240, 80, WIN_W, WIN_H, "Text Editor", &g_win) < 0) {
         return 1;
     }
+    struct vfs_stat disk_st;
+    if (stat("/disk", &disk_st) == 0 && disk_st.type == VFS_TYPE_DIR) {
+        g_has_disk = true;
+        (void)mkdir("/disk/Notes");
+        (void)mkdir("/disk/System");
+    }
     if (argc > 1 && argv[1] != NULL && argv[1][0] != '\0') {
         load_file(argv[1]);
+    } else if (g_has_disk) {
+        char last_file[VFS_PATH_MAX];
+        load_editor_cfg(last_file);
+        if (last_file[0] != '\0') {
+            snprintf(g_status, sizeof(g_status), "Last: %s", last_file);
+        }
     }
     render();
 
@@ -317,7 +361,7 @@ int main(int argc, char **argv) {
             } else {
                 if (ev.keycode == KEY_S && (ev.modifiers & KEY_MOD_CTRL)) {
                     if (g_path[0] != '\0') (void)save_file(g_path);
-                    else start_prompt(MODE_SAVE_PROMPT, "");
+                    else start_prompt(MODE_SAVE_PROMPT, g_has_disk ? "/disk/Notes/" : "");
                 } else if (ev.keycode == KEY_LEFT) {
                     if (g_cursor > 0) { g_cursor--; ensure_cursor_visible(); }
                 } else if (ev.keycode == KEY_RIGHT) {
@@ -361,7 +405,7 @@ int main(int argc, char **argv) {
                 else if (ev.mouse_x >= 62 && ev.mouse_x < 116) exit_app = request_action(ACT_OPEN);
                 else if (ev.mouse_x >= 122 && ev.mouse_x < 176) {
                     if (g_path[0] != '\0') (void)save_file(g_path);
-                    else start_prompt(MODE_SAVE_PROMPT, "");
+                    else start_prompt(MODE_SAVE_PROMPT, g_has_disk ? "/disk/Notes/" : "");
                 }
             }
         }

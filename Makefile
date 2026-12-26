@@ -6,6 +6,7 @@ KERNEL_ELF := build/brunos64.elf
 INITRD_TAR := build/initrd.tar
 INITRD_ROOT := build/initrd_root
 DOOM_WAD := DOOM.WAD
+DISK_IMG := brunos64-disk.img
 ISO := build/brunos64.iso
 ISO_ROOT := build/iso_root
 SHELL_ISO := build/brunos64-shell.iso
@@ -195,15 +196,21 @@ $(TEST_ISO): $(ISO)
 QEMU_ACCEL ?= $(shell if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then echo "-accel kvm -cpu host"; else echo "-accel tcg"; fi)
 
 run: $(ISO)
-	qemu-system-x86_64 $(QEMU_ACCEL) -m 512M -cdrom $(ISO) -serial stdio -no-reboot
+	./scripts/ensure_disk.sh $(DISK_IMG)
+	qemu-system-x86_64 $(QEMU_ACCEL) -m 512M -cdrom $(ISO) \
+		-drive file=$(DISK_IMG),format=raw,if=ide,index=0,media=disk \
+		-boot d -serial stdio -no-reboot
 
 debug: $(ISO)
-	qemu-system-x86_64 -m 512M -cdrom $(ISO) -serial stdio \
-		-d int,cpu_reset -no-reboot -no-shutdown -s -S
+	./scripts/ensure_disk.sh $(DISK_IMG)
+	qemu-system-x86_64 -m 512M -cdrom $(ISO) \
+		-drive file=$(DISK_IMG),format=raw,if=ide,index=0,media=disk \
+		-boot d -serial stdio -d int,cpu_reset -no-reboot -no-shutdown -s -S
 
 test: $(ISO) $(SHELL_ISO) $(TEST_ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ISO=$(TEST_ISO) ./scripts/test_qemu.sh
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_brunsh.sh $(SHELL_ISO)
+	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_disk.sh $(SHELL_ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_gui.sh $(ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_doom.sh $(ISO)
 

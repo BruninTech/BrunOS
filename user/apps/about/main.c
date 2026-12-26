@@ -1,3 +1,4 @@
+#include <brunos/fs.h>
 #include <brunos/gui.h>
 #include <brunos/sysinfo.h>
 #include <stddef.h>
@@ -27,8 +28,8 @@ static void draw_about(const struct win_info *win) {
     gfx_draw_text(win, 72, 36, "Hobby x86_64 OS written from scratch", 0x00E1F5FEu, HEADER);
 
     /* System info card */
-    gfx_fill_rect(win, 16, 78, 388, 148, CARD);
-    gfx_draw_border(win, 16, 78, 388, 148, BORDER);
+    gfx_fill_rect(win, 16, 78, 388, 152, CARD);
+    gfx_draw_border(win, 16, 78, 388, 152, BORDER);
 
     struct brunos_sysinfo info;
     if (sysinfo(&info) == 0) {
@@ -38,29 +39,34 @@ static void draw_about(const struct win_info *win) {
         uint64_t secs      = info.uptime_ms / 1000ULL;
         uint64_t mins      = secs / 60ULL;
         uint64_t hrs       = mins / 60ULL;
+        struct vfs_stat disk_st;
+        int has_disk = (stat("/disk", &disk_st) == 0);
         char line[64];
 
-        gfx_draw_text(win, 28, 90,  "Architecture : x86_64 Long Mode (Ring 3)", FG, CARD);
+        gfx_draw_text(win, 28, 86,  "Architecture : x86_64 Long Mode (Ring 3)", FG, CARD);
         snprintf(line, sizeof(line), "Bootloader   : %s", info.bootloader);
-        gfx_draw_text(win, 28, 110, line, FG, CARD);
+        gfx_draw_text(win, 28, 106, line, FG, CARD);
         snprintf(line, sizeof(line), "Display      : %lux%lux%u (PAT WC)",
                  info.fb_width, info.fb_height, info.fb_bpp);
-        gfx_draw_text(win, 28, 130, line, FG, CARD);
+        gfx_draw_text(win, 28, 126, line, FG, CARD);
         snprintf(line, sizeof(line), "Memory       : %lu / %lu MiB used (%lu free)",
                  used_mib, total_mib, free_mib);
-        gfx_draw_text(win, 28, 150, line, ACCENT, CARD);
+        gfx_draw_text(win, 28, 146, line, ACCENT, CARD);
         snprintf(line, sizeof(line), "Keyboard     : %s (F2 to switch)",
                  (info.kbd_layout == 0) ? "ABNT2" : "US");
-        gfx_draw_text(win, 28, 170, line, FG, CARD);
+        gfx_draw_text(win, 28, 166, line, FG, CARD);
+        snprintf(line, sizeof(line), "Storage      : %s",
+                 has_disk ? "/disk (ATA FAT32 LFN)" : "RAMFS only");
+        gfx_draw_text(win, 28, 186, line, has_disk ? 0x004ADE80u : MUTED, CARD);
         snprintf(line, sizeof(line), "Uptime       : %02lu:%02lu:%02lu  |  Threads: %lu",
                  hrs, mins % 60ULL, secs % 60ULL, info.active_threads);
-        gfx_draw_text(win, 28, 190, line, MUTED, CARD);
+        gfx_draw_text(win, 28, 206, line, MUTED, CARD);
     }
 
     /* OK button */
-    gfx_fill_rect(win, 314, 238, 90, 28, HEADER);
-    gfx_draw_text(win, 351, 244, "OK", WHITE, HEADER);
-    gfx_draw_text(win, 18, 244, "Milestone 11 - BrunOS Desktop", MUTED, BG);
+    gfx_fill_rect(win, 314, 240, 90, 28, HEADER);
+    gfx_draw_text(win, 351, 246, "OK", WHITE, HEADER);
+    gfx_draw_text(win, 18, 246, "BrunOS 64 - Desktop OS", MUTED, BG);
     gfx_draw_border(win, 0, 0, (int32_t)win->width, (int32_t)win->height, BORDER);
 }
 

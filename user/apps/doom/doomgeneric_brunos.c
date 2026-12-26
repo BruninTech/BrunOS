@@ -1,3 +1,4 @@
+#include <brunos/fs.h>
 #include <brunos/gui.h>
 #include <brunos/syscall.h>
 #include <brunos/sysinfo.h>
@@ -267,7 +268,14 @@ int main(int argc, char **argv) {
         doom_argv[doom_argc++] = argv[i];
     }
 
-    (void)mkdir("/doom");
+    struct vfs_stat dst;
+    extern void brunos_set_doom_dir_disk(int use_disk);
+    int use_disk = (stat("/disk", &dst) == 0);
+    brunos_set_doom_dir_disk(use_disk);
+
+    const char *cfg_dir = use_disk ? "/disk/doom" : "/doom";
+    const char *cfg_file = use_disk ? "/disk/doom/default.cfg" : "/doom/default.cfg";
+    (void)mkdir(cfg_dir);
 
     if (!has_iwad) {
         doom_argv[doom_argc++] = "-iwad";
@@ -275,11 +283,12 @@ int main(int argc, char **argv) {
     }
     if (!has_config) {
         doom_argv[doom_argc++] = "-config";
-        doom_argv[doom_argc++] = "/doom/default.cfg";
+        doom_argv[doom_argc++] = (char *)cfg_file;
     }
     doom_argv[doom_argc] = NULL;
 
-    printf("[DOOM] Starting BrunOS 64 DOOM (scale=%dx, iwad=/initrd/DOOM.WAD)\n", g_scale);
+    printf("[DOOM] Starting BrunOS 64 DOOM (scale=%dx, iwad=/initrd/DOOM.WAD, cfg=%s)\n",
+           g_scale, cfg_file);
     doomgeneric_Create(doom_argc, doom_argv);
 
     for (;;) {
