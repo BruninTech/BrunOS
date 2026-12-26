@@ -14,6 +14,7 @@ void gui_shutdown(void);
 void gui_suspend(void);
 void gui_resume(void);
 bool gui_is_active(void);
+bool gui_is_initialized(void);
 bool gui_wants_shell(void);
 bool gui_wants_desktop(void);
 void gui_request_desktop(void);

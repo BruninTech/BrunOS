@@ -743,6 +743,22 @@ static bool run_shell_mode(void) {
             (void)thread_join_status((uint64_t)shell_pid, &st);
             return true;
         }
+        int exit_st = 0;
+        if (thread_try_join_status((uint64_t)shell_pid, &exit_st)) {
+            if (gui_is_initialized()) {
+                tty_set_screen_enabled(false);
+                console_disable();
+                return true;
+            }
+            const char *msg = "\n[brunsh exited; restarting shell]\n";
+            console_write(msg, strlen(msg));
+            serial_puts(msg);
+            shell_pid = process_spawn_path("/initrd/bin/brunsh.elf", 0, NULL);
+            if (shell_pid < 0) {
+                kprintf("[FATAL] Failed to respawn /initrd/bin/brunsh.elf (%ld)\n", shell_pid);
+                halt_forever();
+            }
+        }
         tty_poll_input();
         if (tty_consume_layout_changed()) {
             draw_shell_header();

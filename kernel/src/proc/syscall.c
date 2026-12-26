@@ -318,15 +318,47 @@ static int64_t sys_spawn(const char *user_path, uint64_t user_argv) {
         return len;
     }
 
+    struct vfs_file **cur_fds = thread_current_fds();
+    struct vfs_file *child_stdio[3] = { NULL, NULL, NULL };
+    for (int i = 0; i < 3; i++) {
+        if (cur_fds != NULL && pipe_is_pipe(cur_fds[i])) {
+            child_stdio[i] = pipe_dup_file(cur_fds[i]);
+            if (child_stdio[i] == NULL) {
+                for (int j = 0; j < i; j++) {
+                    if (child_stdio[j]) {
+                        child_stdio[j]->ops->close(child_stdio[j]);
+                        vfs_free_unlinked_file(child_stdio[j]);
+                    }
+                }
+                return -BRUNOS_ENOMEM;
+            }
+        }
+    }
+
     char **kargv = NULL;
     int kargc = 0;
     int64_t err = copy_user_argv(space, user_argv, &kargv, &kargc);
     if (err < 0) {
+        for (int i = 0; i < 3; i++) {
+            if (child_stdio[i]) {
+                child_stdio[i]->ops->close(child_stdio[i]);
+                vfs_free_unlinked_file(child_stdio[i]);
+            }
+        }
         return err;
     }
 
-    int64_t rc = process_spawn_path(kpath, kargc, (const char *const *)kargv);
+    int64_t rc = process_spawn_path_stdio(kpath, kargc, (const char *const *)kargv,
+                                          child_stdio);
     free_kernel_argv(kargv, kargc);
+    if (rc < 0) {
+        for (int i = 0; i < 3; i++) {
+            if (child_stdio[i]) {
+                child_stdio[i]->ops->close(child_stdio[i]);
+                vfs_free_unlinked_file(child_stdio[i]);
+            }
+        }
+    }
     return rc;
 }
 
@@ -341,12 +373,13 @@ static int64_t sys_wait(uint64_t pid, int *user_status) {
     struct vfs_file *stdin_f = (fds != NULL) ? fds[0] : NULL;
     bool claimed_pipe = false;
     bool claimed_fg = false;
+    uint64_t prev_fg = 0;
 
     if (pipe_is_pipe(stdin_f) && pid != 0) {
-        pipe_set_fg_pid(stdin_f, pid);
+        prev_fg = pipe_swap_fg_pid(stdin_f, pid);
         claimed_pipe = true;
-    } else if (tty_get_fg_pid() == 0 && pid != 0) {
-        tty_set_fg_pid(pid);
+    } else if (tty_is_tty(stdin_f) && pid != 0) {
+        prev_fg = tty_swap_fg_pid(pid);
         claimed_fg = true;
     }
 
@@ -354,10 +387,10 @@ static int64_t sys_wait(uint64_t pid, int *user_status) {
     bool ok = thread_join_status(pid, &status);
 
     if (claimed_pipe) {
-        pipe_set_fg_pid(stdin_f, 0);
+        pipe_restore_fg_pid(stdin_f, pid, prev_fg);
     }
     if (claimed_fg) {
-        tty_set_fg_pid(0);
+        tty_restore_fg_pid(pid, prev_fg);
     }
 
     if (!ok) {
@@ -688,6 +721,10 @@ int64_t syscall_dispatch(struct syscall_frame *frame) {
         }
         break;
     }
+    case SYS_SIGINT_IGNORE:
+        thread_set_ignore_sigint(arg1 != 0);
+        ret = 0;
+        break;
     default:
         ret = -BRUNOS_ENOSYS;
         break;

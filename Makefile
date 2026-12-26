@@ -41,7 +41,7 @@ USER_LIBC_SRCS := $(shell find user/libc/src -type f -name '*.c' | sort)
 USER_LIBC_OBJS := $(patsubst user/libc/src/%.c,build/obj/user/libc/%.o,$(USER_LIBC_SRCS))
 USER_CRT0_OBJ := build/obj/user/libc/crt0.asm.o
 
-USER_TEST_NAMES := hello float_a float_b crash_div0 crash_kmem bad_syscall argv_echo fd_leak_crash fs_test gui_crash gui_hung
+USER_TEST_NAMES := hello float_a float_b crash_div0 crash_kmem bad_syscall argv_echo fd_leak_crash fs_test gui_crash gui_hung stdin_echo
 USER_TEST_ELFS := $(patsubst %,build/user/tests/%.elf,$(USER_TEST_NAMES))
 
 USER_APP_NAMES := brunsh spin gui_demo gui_paint terminal filemgr editor about doom_launcher
@@ -235,6 +235,7 @@ test: $(ISO) $(SHELL_ISO) $(TEST_ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_disk.sh $(SHELL_ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_gui.sh $(ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_desktop_switch.sh $(ISO)
+	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_nested_shell.sh $(ISO) $(SHELL_ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_doom.sh $(ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_wallpaper.sh $(ISO)
 

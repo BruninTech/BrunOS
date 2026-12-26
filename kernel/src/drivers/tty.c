@@ -231,6 +231,26 @@ uint64_t tty_get_fg_pid(void) {
     return g_fg_pid;
 }
 
+uint64_t tty_swap_fg_pid(uint64_t pid) {
+    uint64_t irq = spin_lock_irqsave(&g_tty_in_lock);
+    uint64_t old = g_fg_pid;
+    g_fg_pid = pid;
+    spin_unlock_irqrestore(&g_tty_in_lock, irq);
+    return old;
+}
+
+void tty_restore_fg_pid(uint64_t expected_pid, uint64_t prev_pid) {
+    uint64_t irq = spin_lock_irqsave(&g_tty_in_lock);
+    if (g_fg_pid == expected_pid) {
+        g_fg_pid = prev_pid;
+    }
+    spin_unlock_irqrestore(&g_tty_in_lock, irq);
+}
+
+bool tty_is_tty(const struct vfs_file *f) {
+    return (f != NULL && f->ops == &g_tty_ops);
+}
+
 bool tty_consume_layout_changed(void) {
     bool ch = g_layout_changed;
     g_layout_changed = false;
@@ -250,8 +270,7 @@ void tty_poll_input(void) {
         }
         if (ev.keycode == KEY_C && (ev.modifiers & KEY_MOD_CTRL) != 0) {
             uint64_t fg = g_fg_pid;
-            if (fg != 0) {
-                tty_write_raw("^C\n", 3);
+            if (fg != 0 && !thread_ignores_sigint(fg)) {
                 (void)thread_kill(fg, -130);
             } else {
                 tty_in_push(0x03u);

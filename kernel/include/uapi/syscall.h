@@ -28,8 +28,9 @@
 #define SYS_WIN_EVENT   24
 #define SYS_PIPE        25
 #define SYS_SPAWN_STDIO 26
-#define SYS_DESKTOP     27
-#define SYS_WALLPAPER   28
+#define SYS_DESKTOP       27
+#define SYS_WALLPAPER     28
+#define SYS_SIGINT_IGNORE 29
 
 #define BRUNOS_ENOENT       2
 #define BRUNOS_ENOEXEC      8

@@ -68,6 +68,10 @@ static int64_t pipe_write_op(struct vfs_file *file, const void *buf, size_t len)
     size_t written = 0;
 
     while (written < len) {
+        /* Read fg_pid and ignore_sigint without nesting g_sched_lock inside p->lock. */
+        uint64_t fg_snap = pipe_get_fg_pid(file);
+        bool fg_killable = (fg_snap != 0 && !thread_ignores_sigint(fg_snap));
+
         uint64_t kill_pid = 0;
         uint64_t irq = spin_lock_irqsave(&p->lock);
         if (p->readers == 0) {
@@ -77,8 +81,8 @@ static int64_t pipe_write_op(struct vfs_file *file, const void *buf, size_t len)
 
         while (written < len && p->count < PIPE_BUF_SIZE) {
             uint8_t b = src[written++];
-            /* Intercept Ctrl+C (0x03) if a foreground child is running on this pipe. */
-            if (b == 0x03u && p->fg_pid != 0) {
+            /* Intercept Ctrl+C (0x03) only when foreground child doesn't ignore SIGINT. */
+            if (b == 0x03u && p->fg_pid != 0 && fg_killable && p->fg_pid == fg_snap) {
                 kill_pid = p->fg_pid;
                 break;
             }
@@ -275,4 +279,28 @@ uint64_t pipe_get_fg_pid(struct vfs_file *f) {
     uint64_t pid = p->fg_pid;
     spin_unlock_irqrestore(&p->lock, irq);
     return pid;
+}
+
+uint64_t pipe_swap_fg_pid(struct vfs_file *f, uint64_t pid) {
+    if (!pipe_is_pipe(f)) {
+        return 0;
+    }
+    struct pipe_state *p = (struct pipe_state *)f->node;
+    uint64_t irq = spin_lock_irqsave(&p->lock);
+    uint64_t old = p->fg_pid;
+    p->fg_pid = pid;
+    spin_unlock_irqrestore(&p->lock, irq);
+    return old;
+}
+
+void pipe_restore_fg_pid(struct vfs_file *f, uint64_t expected_pid, uint64_t prev_pid) {
+    if (!pipe_is_pipe(f)) {
+        return;
+    }
+    struct pipe_state *p = (struct pipe_state *)f->node;
+    uint64_t irq = spin_lock_irqsave(&p->lock);
+    if (p->fg_pid == expected_pid) {
+        p->fg_pid = prev_pid;
+    }
+    spin_unlock_irqrestore(&p->lock, irq);
 }

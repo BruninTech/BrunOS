@@ -11,7 +11,7 @@
     - `build/brunos64.iso` (default entry 1: `mode=gui`)
     - `build/brunos64-shell.iso` (entry 2: `mode=shell`)
     - `build/brunos64-test.iso` (entry 3: `mode=test`)
-  - `make test` runs all 7 suites: `test_qemu.sh` (`mode=test`), `test_brunsh.sh` (`mode=shell`), `test_disk.sh` (ATA + FAT32 LFN persistence + `fsck.fat`), `test_gui.sh` (`mode=gui`), `test_desktop_switch.sh` (Part 2 desktop round-trip + easter egg), `test_doom.sh` (`mode=gui`, DOOM), and `test_wallpaper.sh` (Part 3 wallpapers, PNG/JPEG/BMP, `wall.png`, reboot cache restore, `fsck.fat`).
+  - `make test` runs all 8 suites: `test_qemu.sh` (`mode=test`), `test_brunsh.sh` (`mode=shell`), `test_disk.sh` (ATA + FAT32 LFN persistence + `fsck.fat`), `test_gui.sh` (`mode=gui`), `test_desktop_switch.sh` (Part 2 desktop round-trip + easter egg), `test_nested_shell.sh` (nested `brunsh`, `stdin_echo`, `Ctrl+C`/`SIGINT`, `exit`), `test_doom.sh` (`mode=gui`, DOOM), and `test_wallpaper.sh` (Part 3 wallpapers, PNG/JPEG/BMP, `wall.png`, reboot cache restore, `fsck.fat`).
 - **Milestones 1–9 (Verified)**
   - Legacy BIOS + Limine 12.12.0 (base rev 6), COM1 serial, dynamic framebuffer (`1024x768x32`), 8×16 font (ASCII + Latin-1 ABNT2 glyphs), `kprintf`/`ksnprintf`.
   - GDT + TSS (`IST1` for `#DF`), IDT, BSOD panic screen (`gui_force_unlock()` added so panic screens always render over GUI).
@@ -122,6 +122,10 @@
     - Exact zero leaks verified: `wins=0 pmm=125274/125274` (solid) and `pmm=124504/124504 heap_used=5552/5552 heap_free=255408/255408 open_files=0` (after all 5 image tests).
     - Host `fsck.fat -n -v`: **0 errors** (`12 files, 97622/258078 clusters`).
     - Screenshots captured & inspected: `p3_context_menu.png`, `p3_settings.png`, `p3_solid_reboot.png`, `p3_bad_img.png`, `p3_wall_png.png`, `p3_wall_reboot.png`.
+- **Bugfix: Nested `brunsh` & Terminal Stdio Inheritance, `exit`, and `SIGINT` Handling (Verified)**
+  - **Root causes fixed**: `sys_spawn()` previously dropped parent pipe stdio (sending nested `brunsh` / stdin-reading apps to unpolled `tty_stdin` + COM1 serial); `sys_wait()` clobbered nested `fg_pid` in both `pipe` and `tty`; `brunsh` `read_byte()` spun forever on pipe EOF and lacked an `exit` command; `run_shell_mode()` ignored shell exit; Terminal killed child before closing `to_child[1]`; `Ctrl+C` at a nested `brunsh` prompt killed the nested shell instead of printing `^C`.
+  - **Fix**: `sys_spawn()` duplicates pipe `fds[0..2]` for children; `pipe_swap_fg_pid`/`pipe_restore_fg_pid` and `tty_swap_fg_pid`/`tty_restore_fg_pid` preserve nested foreground ownership; added `SYS_SIGINT_IGNORE` (29) + per-thread `ignore_sigint` flag (enabled by `brunsh`, keeping `Ctrl+C` fatal to `spin`/`stdin_echo`); added `exit [code]` builtin, EOF exit in `brunsh`, `thread_try_join_status()` handling in `run_shell_mode()` (returns to GUI if initialized, respawns shell in standalone `mode=shell`), and proper Terminal close order.
+  - **Regression test**: Added `user/tests/stdin_echo.c` and `scripts/test_nested_shell.sh` covering both GUI Terminal and text mode. Verified screenshot `bugfix_nested_term.png`, exact zero leaks (`pmm=125248/125248 heap_used=5536/5536 heap_free=255424/255424 open_files=0`), and all 8 suites in `make test` green.
 
 ## Broken / Notes
 - `DOOM.WAD`, `wall.png`, and `brunos64-disk.img` (`*.img`) are excluded from git via `.gitignore` (full git history audited clean).

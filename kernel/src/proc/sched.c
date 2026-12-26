@@ -42,6 +42,7 @@ struct thread {
     uint64_t brk_cur;
     struct vfs_file *fds[VFS_MAX_FDS];
     volatile bool killed;
+    bool ignore_sigint;
     int kill_status;
     int exit_status;
     struct thread *all_next;
@@ -549,6 +550,30 @@ bool thread_current_killed(void) {
     return (g_current != NULL && g_current->is_user && g_current->killed);
 }
 
+void thread_set_ignore_sigint(bool ignore) {
+    uint64_t flags = spin_lock_irqsave(&g_sched_lock);
+    if (g_current != NULL) {
+        g_current->ignore_sigint = ignore;
+    }
+    spin_unlock_irqrestore(&g_sched_lock, flags);
+}
+
+bool thread_ignores_sigint(uint64_t tid) {
+    if (tid == 0) {
+        return false;
+    }
+    bool ign = false;
+    uint64_t flags = spin_lock_irqsave(&g_sched_lock);
+    for (struct thread *t = g_all_list; t != NULL; t = t->all_next) {
+        if (t->tid == tid) {
+            ign = t->ignore_sigint;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&g_sched_lock, flags);
+    return ign;
+}
+
 void thread_exit_if_killed(void) {
     if (g_current != NULL && g_current->is_user && g_current->killed) {
         thread_exit_with_status(g_current->kill_status);
@@ -631,6 +656,54 @@ bool thread_join_status(uint64_t tid, int *out_status) {
 
 bool thread_join(uint64_t tid) {
     return thread_join_status(tid, NULL);
+}
+
+bool thread_try_join_status(uint64_t tid, int *out_status) {
+    if (tid == 0 || (g_current != NULL && tid == g_current->tid)) {
+        return false;
+    }
+
+    uint64_t flags = spin_lock_irqsave(&g_sched_lock);
+    bool found = false;
+    bool done = false;
+    int status = 0;
+
+    struct thread *t = g_all_list;
+    while (t != NULL) {
+        if (t->tid == tid) {
+            found = true;
+            if (t->state == THREAD_DEAD) {
+                done = true;
+                status = t->exit_status;
+            }
+            break;
+        }
+        t = t->all_next;
+    }
+
+    if (!found) {
+        for (uint32_t i = 0; i < EXIT_HIST_SIZE; i++) {
+            if (g_exit_hist[i].valid && g_exit_hist[i].tid == tid) {
+                found = true;
+                done = true;
+                status = g_exit_hist[i].status;
+                break;
+            }
+        }
+    }
+    spin_unlock_irqrestore(&g_sched_lock, flags);
+
+    if (!found) {
+        return true;
+    }
+    if (!done) {
+        return false;
+    }
+    sched_reap_zombies();
+    if (out_status != NULL) {
+        *out_status = status;
+    }
+    return true;
 }
 
 struct vmm_space *thread_current_space(void) {

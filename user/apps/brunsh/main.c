@@ -19,7 +19,7 @@ static int  g_hist_count = 0;
 
 static const char *const g_builtins[] = {
     "help", "ls", "cd", "pwd", "cat", "echo", "mkdir", "rm",
-    "cp", "mv", "clear", "mem", "fetch", "desktop", "reboot", NULL
+    "cp", "mv", "clear", "mem", "fetch", "desktop", "exit", "reboot", NULL
 };
 
 static void write_str(int fd, const char *s) {
@@ -147,11 +147,9 @@ static void history_add(const char *line) {
 
 static int read_byte(void) {
     uint8_t b = 0;
-    for (;;) {
-        int64_t r = read(0, &b, 1);
-        if (r == 1) return (int)b;
-        yield();
-    }
+    int64_t r = read(0, &b, 1);
+    if (r == 1) return (int)b;
+    return -1;
 }
 
 struct comp_item {
@@ -298,7 +296,7 @@ static void handle_tab_completion(const char *prompt, char *line, int *len, int 
     redraw_line(prompt, line, *len, *cursor);
 }
 
-static void read_line(char *line) {
+static bool read_line(char *line) {
     char prompt[VFS_PATH_MAX + 32];
     format_prompt(prompt);
     write_str(1, prompt);
@@ -312,16 +310,19 @@ static void read_line(char *line) {
 
     for (;;) {
         int ch = read_byte();
+        if (ch < 0) {
+            return false;
+        }
 
         if (ch == '\n' || ch == '\r') {
             write_char(1, '\n');
             line[len] = '\0';
-            return;
+            return true;
         }
         if (ch == 0x03) { /* Ctrl+C */
             write_str(1, "^C\n");
             line[0] = '\0';
-            return;
+            return true;
         }
         if (ch == 0x0C) { /* Ctrl+L */
             write_str(1, "\x1b[2J\x1b[H");
@@ -351,8 +352,10 @@ static void read_line(char *line) {
         }
         if (ch == 0x1B) {
             int c1 = read_byte();
+            if (c1 < 0) return false;
             if (c1 == '[') {
                 int c2 = read_byte();
+                if (c2 < 0) return false;
                 if (c2 == 'A') { /* Up arrow */
                     if (g_hist_count > 0 && hist_idx > 0) {
                         if (hist_idx == g_hist_count) {
@@ -399,6 +402,7 @@ static void read_line(char *line) {
                     }
                 } else if (c2 == '3') { /* Delete: \x1b[3~ */
                     int c3 = read_byte();
+                    if (c3 < 0) return false;
                     if (c3 == '~' && cursor < len) {
                         memmove(line + cursor, line + cursor + 1, (size_t)(len - cursor - 1));
                         len--;
@@ -499,6 +503,7 @@ static void cmd_help(int out_fd) {
         "  mem                 Show memory usage\n"
         "  fetch               Show system summary\n"
         "  desktop             Return to the GUI desktop\n"
+        "  exit [code]         Exit the shell\n"
         "  reboot              Reboot the system\n"
         "  <prog> [args...]    Run ELF from /initrd/bin or /initrd/tests\n"
         "Keys: Arrows (edit/history), Home/End, Del, Tab (complete), Ctrl+C (kill), Ctrl+L (clear), F2 (ABNT2/US)\n");
@@ -834,6 +839,12 @@ static void execute_line(char *line) {
         } else {
             exit(0);
         }
+    } else if (strcmp(cmd, "exit") == 0) {
+        int code = (argc > 1) ? atoi(argv[1]) : 0;
+        if (opened_redir >= 0) {
+            close(opened_redir);
+        }
+        exit(code);
     } else if (strcmp(cmd, "reboot") == 0) {
         write_str(1, "Rebooting BrunOS 64...\n");
         (void)reboot();
@@ -848,7 +859,9 @@ static void execute_line(char *line) {
             } else {
                 int status = 0;
                 (void)waitpid((uint64_t)pid, &status);
-                if (status != 0 && status != -130) {
+                if (status == -130) {
+                    write_str(1, "^C\n");
+                } else if (status != 0) {
                     out_printf(2, "[exit %d]\n", status);
                 }
             }
@@ -861,11 +874,11 @@ static void execute_line(char *line) {
 }
 
 int main(void) {
+    (void)sys_sigint_ignore(1);
     write_str(1, "\x1b[96mBrunOS 64\x1b[0m shell (\x1b[94mbrunsh\x1b[0m). Type 'help' for commands.\n\n");
 
     char line[LINE_MAX];
-    for (;;) {
-        read_line(line);
+    while (read_line(line)) {
         if (line[0] != '\0') {
             history_add(line);
             execute_line(line);

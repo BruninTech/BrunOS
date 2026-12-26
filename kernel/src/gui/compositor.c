@@ -1784,6 +1784,10 @@ bool gui_is_active(void) {
     return g_gui_active;
 }
 
+bool gui_is_initialized(void) {
+    return g_gui_initialized;
+}
+
 bool gui_wants_shell(void) {
     return g_wants_shell;
 }

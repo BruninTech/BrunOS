@@ -34,7 +34,10 @@ void thread_exit(void) __attribute__((noreturn));
 void thread_exit_with_status(int status) __attribute__((noreturn));
 bool thread_join(uint64_t tid);
 bool thread_join_status(uint64_t tid, int *out_status);
+bool thread_try_join_status(uint64_t tid, int *out_status);
 bool thread_kill(uint64_t tid, int status);
+void thread_set_ignore_sigint(bool ignore);
+bool thread_ignores_sigint(uint64_t tid);
 bool thread_current_killed(void);
 void thread_exit_if_killed(void);
 

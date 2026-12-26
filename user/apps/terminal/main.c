@@ -378,9 +378,9 @@ int main(void) {
         }
     }
 
-    (void)kill((uint64_t)child_pid, -137);
     close(to_child[1]);
     close(from_child[0]);
+    (void)kill((uint64_t)child_pid, -137);
     int st = 0;
     (void)waitpid((uint64_t)child_pid, &st);
     (void)win_destroy(g_win.id);
