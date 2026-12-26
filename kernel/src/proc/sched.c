@@ -6,6 +6,7 @@
 #include "arch/panic.h"
 #include "arch/spinlock.h"
 #include "drivers/pit.h"
+#include "gui/compositor.h"
 #include "lib/string.h"
 #include "mm/heap.h"
 #include "mm/pmm.h"
@@ -547,9 +548,12 @@ void thread_exit_if_killed(void) {
 }
 
 void thread_exit_with_status(int status) {
-    /* Close all open FDs before locking g_sched_lock (obeys VFS -> Heap -> VMM -> PMM). */
+    /* Close FDs & destroy owned GUI windows before locking g_sched_lock. */
     if (g_current != NULL) {
         vfs_close_all(g_current->fds);
+        if (g_current->is_user) {
+            gui_cleanup_process(g_current->tid);
+        }
     }
 
     (void)spin_lock_irqsave(&g_sched_lock);

@@ -144,6 +144,55 @@ void fb_scroll_region(uint64_t x, uint64_t y, uint64_t w, uint64_t h, uint64_t r
     fb_fill_rect(x, y + copy_rows, w, rows, bg);
 }
 
+void fb_blit_xrgb_rect(int32_t x, int32_t y, int32_t w, int32_t h,
+                       const uint32_t *src, uint32_t src_stride_px) {
+    if (g_fb_addr == NULL || src == NULL || w <= 0 || h <= 0) {
+        return;
+    }
+
+    int32_t fb_w = (int32_t)g_fb.width;
+    int32_t fb_h = (int32_t)g_fb.height;
+    int32_t x0 = x;
+    int32_t y0 = y;
+    int32_t x1 = x + w;
+    int32_t y1 = y + h;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > fb_w) x1 = fb_w;
+    if (y1 > fb_h) y1 = fb_h;
+    if (x1 <= x0 || y1 <= y0) {
+        return;
+    }
+
+    int32_t copy_w = x1 - x0;
+    int32_t copy_h = y1 - y0;
+    const uint32_t *sbase = src + (int64_t)y0 * src_stride_px + x0;
+
+    if (g_bytes_per_pixel == 4 &&
+        g_fb.red_mask_shift == 16 && g_fb.red_mask_size == 8 &&
+        g_fb.green_mask_shift == 8 && g_fb.green_mask_size == 8 &&
+        g_fb.blue_mask_shift == 0 && g_fb.blue_mask_size == 8) {
+        size_t row_bytes = (size_t)copy_w * 4u;
+        for (int32_t r = 0; r < copy_h; r++) {
+            uint8_t *dst = g_fb_addr + (uint64_t)(y0 + r) * g_fb.pitch + (uint64_t)x0 * 4u;
+            const uint32_t *srow = sbase + (int64_t)r * src_stride_px;
+            memcpy(dst, srow, row_bytes);
+        }
+        return;
+    }
+
+    for (int32_t r = 0; r < copy_h; r++) {
+        const uint32_t *srow = sbase + (int64_t)r * src_stride_px;
+        for (int32_t c = 0; c < copy_w; c++) {
+            uint32_t px = srow[c];
+            uint32_t packed = fb_pack_rgb((uint8_t)(px >> 16),
+                                          (uint8_t)(px >> 8),
+                                          (uint8_t)px);
+            fb_put_pixel((uint64_t)(x0 + c), (uint64_t)(y0 + r), packed);
+        }
+    }
+}
+
 uint64_t fb_width(void) { return g_fb.width; }
 uint64_t fb_height(void) { return g_fb.height; }
 uint64_t fb_pitch(void) { return g_fb.pitch; }

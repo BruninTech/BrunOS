@@ -19,9 +19,13 @@
 #define SYS_RENAME    15
 #define SYS_SPAWN     16
 #define SYS_WAIT      17
-#define SYS_SYSINFO   18
-#define SYS_REBOOT    19
-#define SYS_KILL      20
+#define SYS_SYSINFO     18
+#define SYS_REBOOT      19
+#define SYS_KILL        20
+#define SYS_WIN_CREATE  21
+#define SYS_WIN_DESTROY 22
+#define SYS_WIN_PRESENT 23
+#define SYS_WIN_EVENT   24
 
 #define BRUNOS_ENOENT       2
 #define BRUNOS_ENOEXEC      8

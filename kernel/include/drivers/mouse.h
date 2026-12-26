@@ -3,10 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-
-#define MOUSE_BTN_LEFT   (1u << 0)
-#define MOUSE_BTN_RIGHT  (1u << 1)
-#define MOUSE_BTN_MIDDLE (1u << 2)
+#include "uapi/input.h"
 
 struct mouse_event {
     int32_t x;

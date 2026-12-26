@@ -37,4 +37,10 @@ static inline int cpuid_has_apic(void) {
     return (edx & (1u << 9)) != 0;
 }
 
+static inline uint64_t rdtsc(void) {
+    uint32_t lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+
 #endif

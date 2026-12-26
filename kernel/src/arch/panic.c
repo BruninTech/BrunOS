@@ -5,6 +5,7 @@
 #include "drivers/console.h"
 #include "drivers/fb.h"
 #include "drivers/serial.h"
+#include "gui/compositor.h"
 #include "lib/kprintf.h"
 #include "proc/sched.h"
 
@@ -138,6 +139,7 @@ void panic_exception(const struct interrupt_frame *frame) {
     kprintf_force_unlock();
     serial_force_unlock();
     console_force_unlock();
+    gui_force_unlock();
 
     uint64_t cr0 = read_cr0();
     uint64_t cr2 = read_cr2();
@@ -221,6 +223,7 @@ void kernel_panic(const char *message) {
     kprintf_force_unlock();
     serial_force_unlock();
     console_force_unlock();
+    gui_force_unlock();
 
     uint32_t bg, fg, accent, muted;
     draw_panic_banner(&bg, &fg, &accent, &muted);

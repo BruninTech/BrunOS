@@ -398,15 +398,19 @@ void vmm_init(const struct limine_memmap_response *memmap,
     map_range(&g_kernel_space, rodata_s, rodata_e, (rodata_s - k_vbase) + k_pbase, ro_nx);
     map_range(&g_kernel_space, data_s,   data_e,   (data_s - k_vbase)   + k_pbase, rw_nx);
 
-    /* 3. Pre-allocate kernel heap and kernel stack PDPTs so all address spaces share them. */
-    size_t heap_pml4_idx = (size_t)((KHEAP_BASE >> 39) & 0x1FFULL);
+    /* 3. Pre-allocate kernel heap, stack, and GUI PDPTs so all address spaces share them. */
+    size_t heap_pml4_idx  = (size_t)((KHEAP_BASE >> 39) & 0x1FFULL);
     size_t stack_pml4_idx = (size_t)((KSTACK_REGION_BASE >> 39) & 0x1FFULL);
+    size_t gui_pml4_idx   = (size_t)((KGUI_REGION_BASE >> 39) & 0x1FFULL);
     uint64_t *k_pml4 = phys_to_table(g_kernel_space.pml4_phys);
     if (get_or_alloc_next_table(k_pml4, heap_pml4_idx, false) == NULL) {
         kernel_panic("VMM init failed: cannot allocate kernel heap PDPT");
     }
     if (get_or_alloc_next_table(k_pml4, stack_pml4_idx, false) == NULL) {
         kernel_panic("VMM init failed: cannot allocate kernel stack PDPT");
+    }
+    if (get_or_alloc_next_table(k_pml4, gui_pml4_idx, false) == NULL) {
+        kernel_panic("VMM init failed: cannot allocate kernel GUI PDPT");
     }
 
     /* 4. Switch CPU to BrunOS 64's own page tables. */

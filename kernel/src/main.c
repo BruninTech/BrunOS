@@ -13,9 +13,11 @@
 #include "drivers/pic.h"
 #include "drivers/pit.h"
 #include "drivers/ps2.h"
+#include "drivers/rtc.h"
 #include "drivers/serial.h"
 #include "drivers/tty.h"
 #include "fs/vfs.h"
+#include "gui/compositor.h"
 #include "lib/font8x16.h"
 #include "lib/kprintf.h"
 #include "lib/string.h"
@@ -88,7 +90,13 @@ static volatile struct limine_executable_cmdline_request cmdline_request = {
 __attribute__((used, section(".limine_requests_end")))
 static volatile uint64_t limine_requests_end_marker[] = LIMINE_REQUESTS_END_MARKER;
 
-static bool g_test_mode = false;
+enum boot_mode {
+    BOOT_MODE_GUI   = 0,
+    BOOT_MODE_SHELL = 1,
+    BOOT_MODE_TEST  = 2
+};
+
+static enum boot_mode g_boot_mode = BOOT_MODE_GUI;
 
 static bool cmdline_has_token(const char *cmdline, const char *needle) {
     if (cmdline == NULL || needle == NULL) {
@@ -735,10 +743,33 @@ static void run_shell_mode(void) {
     }
 }
 
+static void run_gui_mode(void) {
+    tty_set_screen_enabled(false);
+    gui_init();
+    gui_benchmark_full_redraw();
+
+    serial_puts("[BrunOS 64] Booting into GUI desktop\n");
+    (void)process_spawn_path("/initrd/bin/gui_demo.elf", 0, NULL);
+    (void)process_spawn_path("/initrd/bin/gui_paint.elf", 0, NULL);
+
+    while (!gui_wants_shell()) {
+        gui_step();
+        gui_compose();
+        thread_sleep_ms(10);
+    }
+
+    gui_shutdown();
+    run_shell_mode();
+}
+
 static void init_thread(void *arg) {
     (void)arg;
 
-    if (!g_test_mode) {
+    if (g_boot_mode == BOOT_MODE_GUI) {
+        run_gui_mode();
+        return;
+    }
+    if (g_boot_mode == BOOT_MODE_SHELL) {
         run_shell_mode();
         return;
     }
@@ -810,10 +841,16 @@ void kmain(void) {
     kprintf("HHDM offset  : 0x%016lx\n", hhdm_request.response->offset);
 
     const char *cmdline = (cmdline_request.response != NULL) ? cmdline_request.response->cmdline : NULL;
-    g_test_mode = cmdline_has_token(cmdline, "mode=test");
-    kprintf("Boot mode    : %s (cmdline: %s)\n",
-            g_test_mode ? "test" : "shell",
-            cmdline ? cmdline : "<none>");
+    if (cmdline_has_token(cmdline, "mode=test")) {
+        g_boot_mode = BOOT_MODE_TEST;
+    } else if (cmdline_has_token(cmdline, "mode=shell")) {
+        g_boot_mode = BOOT_MODE_SHELL;
+    } else {
+        g_boot_mode = BOOT_MODE_GUI;
+    }
+    const char *mode_name = (g_boot_mode == BOOT_MODE_TEST) ? "test" :
+                            (g_boot_mode == BOOT_MODE_SHELL ? "shell" : "gui");
+    kprintf("Boot mode    : %s (cmdline: %s)\n", mode_name, cmdline ? cmdline : "<none>");
 
     gdt_init();
     kprintf("[OK] GDT + TSS loaded (kernel/user descriptors + IST1 for #DF)\n");
@@ -824,6 +861,7 @@ void kmain(void) {
     pit_init(1000);
     kprintf("[OK] PIT initialized at %u Hz (1 ms tick, divisor %u)\n",
             pit_frequency(), pit_divisor());
+    rtc_init();
 
     pmm_init(memmap_request.response, hhdm_request.response->offset);
     kprintf("[OK] PMM ready: %lu usable pages (%lu MiB), %lu free, bitmap %lu KiB\n",
@@ -841,7 +879,7 @@ void kmain(void) {
     kprintf("[OK] Heap ready at 0x%016lx (%lu KiB initial, %lu B free)\n",
             KHEAP_BASE, (uint64_t)(heap_total_bytes() / 1024u), (uint64_t)heap_free_bytes());
 
-    if (g_test_mode) {
+    if (g_boot_mode == BOOT_MODE_TEST) {
         mm_run_stress_tests();
     }
 

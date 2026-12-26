@@ -8,6 +8,8 @@ INITRD_ROOT := build/initrd_root
 DOOM_WAD := DOOM.WAD
 ISO := build/brunos64.iso
 ISO_ROOT := build/iso_root
+SHELL_ISO := build/brunos64-shell.iso
+SHELL_ISO_ROOT := build/iso_shell_root
 TEST_ISO := build/brunos64-test.iso
 TEST_ISO_ROOT := build/iso_test_root
 LIMINE_DIR := vendor/limine
@@ -38,10 +40,10 @@ USER_LIBC_SRCS := $(shell find user/libc/src -type f -name '*.c' | sort)
 USER_LIBC_OBJS := $(patsubst user/libc/src/%.c,build/obj/user/libc/%.o,$(USER_LIBC_SRCS))
 USER_CRT0_OBJ := build/obj/user/libc/crt0.asm.o
 
-USER_TEST_NAMES := hello float_a float_b crash_div0 crash_kmem bad_syscall argv_echo fd_leak_crash fs_test
+USER_TEST_NAMES := hello float_a float_b crash_div0 crash_kmem bad_syscall argv_echo fd_leak_crash fs_test gui_crash gui_hung
 USER_TEST_ELFS := $(patsubst %,build/user/tests/%.elf,$(USER_TEST_NAMES))
 
-USER_APP_NAMES := brunsh spin
+USER_APP_NAMES := brunsh spin gui_demo gui_paint
 USER_APP_ELFS := $(patsubst %,build/user/apps/%.elf,$(USER_APP_NAMES))
 
 INITRD_STATIC_FILES := $(shell find initrd -type f | sort)
@@ -117,13 +119,29 @@ $(ISO): $(KERNEL_ELF) $(INITRD_TAR) boot/limine.conf $(LIMINE_TOOL)
 		$(ISO_ROOT) -o $(ISO)
 	$(LIMINE_TOOL) bios-install $(ISO)
 
+$(SHELL_ISO): $(ISO)
+	rm -rf $(SHELL_ISO_ROOT)
+	mkdir -p $(SHELL_ISO_ROOT)/boot/limine
+	cp $(ISO_ROOT)/boot/brunos64.elf $(SHELL_ISO_ROOT)/boot/brunos64.elf
+	cp $(ISO_ROOT)/boot/initrd.tar $(SHELL_ISO_ROOT)/boot/initrd.tar
+	cp $(ISO_ROOT)/DOOM.WAD $(SHELL_ISO_ROOT)/DOOM.WAD
+	sed 's/^default_entry: 1/default_entry: 2/' $(ISO_ROOT)/boot/limine/limine.conf > $(SHELL_ISO_ROOT)/boot/limine/limine.conf
+	cp $(LIMINE_DIR)/limine-bios.sys $(SHELL_ISO_ROOT)/boot/limine/limine-bios.sys
+	cp $(LIMINE_DIR)/limine-bios-cd.bin $(SHELL_ISO_ROOT)/boot/limine/limine-bios-cd.bin
+	xorriso -as mkisofs -R -r -J \
+		-b boot/limine/limine-bios-cd.bin \
+		-no-emul-boot -boot-load-size 4 -boot-info-table \
+		--protective-msdos-label \
+		$(SHELL_ISO_ROOT) -o $(SHELL_ISO)
+	$(LIMINE_TOOL) bios-install $(SHELL_ISO)
+
 $(TEST_ISO): $(ISO)
 	rm -rf $(TEST_ISO_ROOT)
 	mkdir -p $(TEST_ISO_ROOT)/boot/limine
 	cp $(ISO_ROOT)/boot/brunos64.elf $(TEST_ISO_ROOT)/boot/brunos64.elf
 	cp $(ISO_ROOT)/boot/initrd.tar $(TEST_ISO_ROOT)/boot/initrd.tar
 	cp $(ISO_ROOT)/DOOM.WAD $(TEST_ISO_ROOT)/DOOM.WAD
-	sed 's/^default_entry: 1/default_entry: 2/' $(ISO_ROOT)/boot/limine/limine.conf > $(TEST_ISO_ROOT)/boot/limine/limine.conf
+	sed 's/^default_entry: 1/default_entry: 3/' $(ISO_ROOT)/boot/limine/limine.conf > $(TEST_ISO_ROOT)/boot/limine/limine.conf
 	cp $(LIMINE_DIR)/limine-bios.sys $(TEST_ISO_ROOT)/boot/limine/limine-bios.sys
 	cp $(LIMINE_DIR)/limine-bios-cd.bin $(TEST_ISO_ROOT)/boot/limine/limine-bios-cd.bin
 	xorriso -as mkisofs -R -r -J \
@@ -140,9 +158,10 @@ debug: $(ISO)
 	qemu-system-x86_64 -m 512M -cdrom $(ISO) -serial stdio \
 		-d int,cpu_reset -no-reboot -no-shutdown -s -S
 
-test: $(ISO) $(TEST_ISO)
+test: $(ISO) $(SHELL_ISO) $(TEST_ISO)
 	ISO=$(TEST_ISO) ./scripts/test_qemu.sh
-	./scripts/test_brunsh.sh $(ISO)
+	./scripts/test_brunsh.sh $(SHELL_ISO)
+	./scripts/test_gui.sh $(ISO)
 
 clean:
 	rm -rf build serial.log /tmp/brunos-mon.sock

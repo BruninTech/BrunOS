@@ -1,0 +1,25 @@
+#ifndef BRUNOS_GUI_COMPOSITOR_H
+#define BRUNOS_GUI_COMPOSITOR_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "mm/vmm.h"
+#include "uapi/gui.h"
+
+void gui_init(void);
+void gui_benchmark_full_redraw(void);
+void gui_step(void);
+void gui_compose(void);
+void gui_shutdown(void);
+bool gui_wants_shell(void);
+void gui_force_unlock(void);
+
+int64_t gui_win_create(uint64_t owner_tid, struct vmm_space *owner_space,
+                       const struct win_create_req *req, struct win_info *out_info);
+int64_t gui_win_destroy(uint64_t owner_tid, uint32_t win_id);
+int64_t gui_win_present(uint64_t owner_tid, uint32_t win_id, const struct win_rect *damage);
+int64_t gui_win_poll_event(uint64_t owner_tid, uint32_t win_id,
+                           struct win_event *out_ev, uint32_t wait_ms);
+void gui_cleanup_process(uint64_t owner_tid);
+
+#endif

@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "brunos/fs.h"
+#include "brunos/gui.h"
 #include "brunos/sysinfo.h"
 
 #define SYS_EXIT      0
@@ -24,9 +25,13 @@
 #define SYS_RENAME    15
 #define SYS_SPAWN     16
 #define SYS_WAIT      17
-#define SYS_SYSINFO   18
-#define SYS_REBOOT    19
-#define SYS_KILL      20
+#define SYS_SYSINFO     18
+#define SYS_REBOOT      19
+#define SYS_KILL        20
+#define SYS_WIN_CREATE  21
+#define SYS_WIN_DESTROY 22
+#define SYS_WIN_PRESENT 23
+#define SYS_WIN_EVENT   24
 
 #define BRUNOS_ENOENT       2
 #define BRUNOS_ENOEXEC      8
@@ -161,6 +166,22 @@ static inline int64_t sys_reboot(void) {
 
 static inline int64_t sys_kill(uint64_t pid, int status) {
     return syscall2(SYS_KILL, pid, (uint64_t)status);
+}
+
+static inline int64_t sys_win_create(const struct win_create_req *req, struct win_info *out) {
+    return syscall2(SYS_WIN_CREATE, (uint64_t)(uintptr_t)req, (uint64_t)(uintptr_t)out);
+}
+
+static inline int64_t sys_win_destroy(uint32_t win_id) {
+    return syscall1(SYS_WIN_DESTROY, (uint64_t)win_id);
+}
+
+static inline int64_t sys_win_present(uint32_t win_id, const struct win_rect *damage) {
+    return syscall2(SYS_WIN_PRESENT, (uint64_t)win_id, (uint64_t)(uintptr_t)damage);
+}
+
+static inline int64_t sys_win_event(uint32_t win_id, struct win_event *out, uint32_t wait_ms) {
+    return syscall3(SYS_WIN_EVENT, (uint64_t)win_id, (uint64_t)(uintptr_t)out, (uint64_t)wait_ms);
 }
 
 #endif

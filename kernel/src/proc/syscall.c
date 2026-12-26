@@ -9,6 +9,7 @@
 #include "drivers/serial.h"
 #include "drivers/tty.h"
 #include "fs/vfs.h"
+#include "gui/compositor.h"
 #include "lib/kprintf.h"
 #include "lib/string.h"
 #include "mm/heap.h"
@@ -17,6 +18,7 @@
 #include "proc/elf.h"
 #include "proc/sched.h"
 #include "uapi/fs.h"
+#include "uapi/gui.h"
 #include "uapi/syscall.h"
 #include "uapi/sysinfo.h"
 
@@ -419,6 +421,58 @@ static int64_t sys_kill(uint64_t pid, int status) {
     return 0;
 }
 
+static int64_t sys_win_create(const struct win_create_req *user_req, struct win_info *user_out) {
+    struct vmm_space *space = thread_current_space();
+    if (!vmm_validate_user_range(space, user_req, sizeof(*user_req), false) ||
+        !vmm_validate_user_range(space, user_out, sizeof(*user_out), true)) {
+        return -BRUNOS_EFAULT;
+    }
+
+    struct win_create_req kreq;
+    memcpy(&kreq, user_req, sizeof(kreq));
+    kreq.title[GUI_TITLE_MAX - 1] = '\0';
+
+    struct win_info kinfo;
+    memset(&kinfo, 0, sizeof(kinfo));
+    int64_t rc = gui_win_create(thread_current_id(), space, &kreq, &kinfo);
+    if (rc < 0) {
+        return rc;
+    }
+    memcpy(user_out, &kinfo, sizeof(kinfo));
+    return 0;
+}
+
+static int64_t sys_win_destroy(uint32_t win_id) {
+    return gui_win_destroy(thread_current_id(), win_id);
+}
+
+static int64_t sys_win_present(uint32_t win_id, const struct win_rect *user_damage) {
+    if (user_damage == NULL) {
+        return gui_win_present(thread_current_id(), win_id, NULL);
+    }
+    struct vmm_space *space = thread_current_space();
+    if (!vmm_validate_user_range(space, user_damage, sizeof(*user_damage), false)) {
+        return -BRUNOS_EFAULT;
+    }
+    struct win_rect krect;
+    memcpy(&krect, user_damage, sizeof(krect));
+    return gui_win_present(thread_current_id(), win_id, &krect);
+}
+
+static int64_t sys_win_event(uint32_t win_id, struct win_event *user_ev, uint32_t wait_ms) {
+    struct vmm_space *space = thread_current_space();
+    if (!vmm_validate_user_range(space, user_ev, sizeof(*user_ev), true)) {
+        return -BRUNOS_EFAULT;
+    }
+    struct win_event kev;
+    memset(&kev, 0, sizeof(kev));
+    int64_t rc = gui_win_poll_event(thread_current_id(), win_id, &kev, wait_ms);
+    if (rc == 1) {
+        memcpy(user_ev, &kev, sizeof(kev));
+    }
+    return rc;
+}
+
 int64_t syscall_dispatch(struct syscall_frame *frame) {
     uint64_t nr   = frame->rax;
     uint64_t arg1 = frame->rdi;
@@ -493,6 +547,19 @@ int64_t syscall_dispatch(struct syscall_frame *frame) {
         break;
     case SYS_KILL:
         ret = sys_kill(arg1, (int)arg2);
+        break;
+    case SYS_WIN_CREATE:
+        ret = sys_win_create((const struct win_create_req *)(uintptr_t)arg1,
+                             (struct win_info *)(uintptr_t)arg2);
+        break;
+    case SYS_WIN_DESTROY:
+        ret = sys_win_destroy((uint32_t)arg1);
+        break;
+    case SYS_WIN_PRESENT:
+        ret = sys_win_present((uint32_t)arg1, (const struct win_rect *)(uintptr_t)arg2);
+        break;
+    case SYS_WIN_EVENT:
+        ret = sys_win_event((uint32_t)arg1, (struct win_event *)(uintptr_t)arg2, (uint32_t)arg3);
         break;
     default:
         ret = -BRUNOS_ENOSYS;
