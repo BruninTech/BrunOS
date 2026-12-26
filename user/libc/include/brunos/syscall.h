@@ -35,6 +35,7 @@
 #define SYS_PIPE        25
 #define SYS_SPAWN_STDIO 26
 #define SYS_DESKTOP     27
+#define SYS_WALLPAPER   28
 
 #define BRUNOS_ENOENT       2
 #define BRUNOS_ENOEXEC      8
@@ -201,6 +202,10 @@ static inline int64_t sys_spawn_stdio(const char *path, const char *const *argv,
 
 static inline int64_t sys_desktop(void) {
     return syscall0(SYS_DESKTOP);
+}
+
+static inline int64_t sys_wallpaper(const struct wallpaper_req *req) {
+    return syscall1(SYS_WALLPAPER, (uint64_t)(uintptr_t)req);
 }
 
 #endif

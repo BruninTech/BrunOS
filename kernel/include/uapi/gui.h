@@ -56,4 +56,15 @@ struct win_event {
     uint16_t reserved;
 };
 
+#define WALL_MODE_SOLID 0u
+#define WALL_MODE_IMAGE 1u
+
+struct wallpaper_req {
+    uint32_t mode;
+    uint32_t color;
+    uint32_t width;
+    uint32_t height;
+    uint64_t pixels; /* user virtual address of width*height XRGB8888 pixels */
+};
+
 #endif

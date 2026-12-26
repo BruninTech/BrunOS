@@ -111,8 +111,48 @@ void *realloc(void *ptr, size_t new_size) {
         free(ptr);
         return NULL;
     }
+    size_t need_sz = align16(new_size);
     struct block_hdr *hdr = ((struct block_hdr *)ptr) - 1;
-    if (align16(new_size) <= hdr->size) return ptr;
+    if (need_sz <= hdr->size) return ptr;
+
+    /* Try merging with an adjacent free next block in-place. */
+    if (hdr->next != NULL && hdr->next->free &&
+        (uint8_t *)(hdr + 1) + hdr->size == (uint8_t *)hdr->next) {
+        size_t combined = hdr->size + sizeof(struct block_hdr) + hdr->next->size;
+        if (combined >= need_sz) {
+            hdr->next = hdr->next->next;
+            hdr->size = combined;
+            if (hdr->size >= need_sz + sizeof(struct block_hdr) + 16u) {
+                struct block_hdr *rem = (struct block_hdr *)((uint8_t *)(hdr + 1) + need_sz);
+                rem->size = hdr->size - need_sz - sizeof(struct block_hdr);
+                rem->free = 1;
+                rem->next = hdr->next;
+                hdr->next = rem;
+                hdr->size = need_sz;
+            }
+            return ptr;
+        }
+    }
+
+    /* Try extending the tail block via sys_sbrk in-place. */
+    if (hdr->next == NULL) {
+        size_t needed = need_sz - hdr->size;
+        if (needed < 4096u) needed = 4096u;
+        int64_t raw = sys_sbrk((intptr_t)needed);
+        if (raw >= 0 && (uint8_t *)(hdr + 1) + hdr->size == (uint8_t *)(uintptr_t)raw) {
+            hdr->size += needed;
+            return ptr;
+        }
+        /* If sbrk succeeded at a non-contiguous address, fall through to copy. */
+        if (raw >= 0) {
+            struct block_hdr *blk = (struct block_hdr *)(uintptr_t)raw;
+            blk->size = needed - sizeof(struct block_hdr);
+            blk->free = 1;
+            blk->next = NULL;
+            hdr->next = blk;
+        }
+    }
+
     void *np = malloc(new_size);
     if (!np) return NULL;
     memcpy(np, ptr, hdr->size);

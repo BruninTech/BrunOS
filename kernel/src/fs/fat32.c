@@ -116,10 +116,12 @@ struct fat32_fs {
     uint32_t free_count;
     uint32_t next_free_hint;
     bool     has_fsinfo;
-    /* Small 1-sector FAT cache to avoid redundant disk reads/writes */
+    bool     fsinfo_dirty;
+    /* Small 1-sector FAT writeback cache to avoid redundant disk reads/writes */
     uint32_t cached_fat_sec;
     uint8_t  fat_sec_buf[512];
     bool     fat_sec_valid;
+    bool     fat_sec_dirty;
     uint8_t  dir_sec_buf[512];
 };
 
@@ -236,12 +238,42 @@ static void fat32_update_fsinfo(struct fat32_fs *fs) {
     }
     info->free_count = fs->free_count;
     info->next_free = fs->next_free_hint;
-    (void)ata_write_sectors(lba, 1, sec);
+    (void)ata_write_sectors_noflush(lba, 1, sec);
+}
+
+static bool fat_flush_cached_sec(struct fat32_fs *fs) {
+    if (!fs->fat_sec_valid || !fs->fat_sec_dirty) {
+        return true;
+    }
+    for (uint32_t f = 0; f < fs->num_fats; f++) {
+        uint64_t lba = fs->part_lba + (uint64_t)fs->fat_start_lba +
+                       (uint64_t)f * (uint64_t)fs->fat_size_sectors +
+                       (uint64_t)fs->cached_fat_sec;
+        if (!ata_write_sectors_noflush(lba, 1, fs->fat_sec_buf)) {
+            fs->fat_sec_valid = false;
+            fs->fat_sec_dirty = false;
+            return false;
+        }
+    }
+    fs->fat_sec_dirty = false;
+    return true;
+}
+
+static void fat_sync_fs(struct fat32_fs *fs) {
+    (void)fat_flush_cached_sec(fs);
+    if (fs->fsinfo_dirty) {
+        fat32_update_fsinfo(fs);
+        fs->fsinfo_dirty = false;
+    }
+    (void)ata_flush();
 }
 
 static bool fat_read_sector_cached(struct fat32_fs *fs, uint32_t fat_sec_idx) {
     if (fs->fat_sec_valid && fs->cached_fat_sec == fat_sec_idx) {
         return true;
+    }
+    if (!fat_flush_cached_sec(fs)) {
+        return false;
     }
     uint64_t lba = fs->part_lba + (uint64_t)fs->fat_start_lba + (uint64_t)fat_sec_idx;
     if (!ata_read_sectors(lba, 1, fs->fat_sec_buf)) {
@@ -250,6 +282,7 @@ static bool fat_read_sector_cached(struct fat32_fs *fs, uint32_t fat_sec_idx) {
     }
     fs->cached_fat_sec = fat_sec_idx;
     fs->fat_sec_valid = true;
+    fs->fat_sec_dirty = false;
     return true;
 }
 
@@ -290,16 +323,7 @@ static bool fat_set_entry(struct fat32_fs *fs, uint32_t cluster, uint32_t value)
     memcpy(&raw, fs->fat_sec_buf + sec_off, 4);
     uint32_t updated = (raw & ~FAT32_MASK) | (value & FAT32_MASK);
     memcpy(fs->fat_sec_buf + sec_off, &updated, 4);
-
-    for (uint32_t f = 0; f < fs->num_fats; f++) {
-        uint64_t lba = fs->part_lba + (uint64_t)fs->fat_start_lba +
-                       (uint64_t)f * (uint64_t)fs->fat_size_sectors +
-                       (uint64_t)fat_sec;
-        if (!ata_write_sectors(lba, 1, fs->fat_sec_buf)) {
-            fs->fat_sec_valid = false;
-            return false;
-        }
-    }
+    fs->fat_sec_dirty = true;
     return true;
 }
 
@@ -308,7 +332,7 @@ static bool fat_zero_cluster(struct fat32_fs *fs, uint32_t cluster) {
     memset(zero, 0, sizeof(zero));
     uint64_t lba = cluster_to_lba(fs, cluster);
     for (uint32_t s = 0; s < fs->sectors_per_cluster; s++) {
-        if (!ata_write_sectors(lba + s, 1, zero)) {
+        if (!ata_write_sectors_noflush(lba + s, 1, zero)) {
             return false;
         }
     }
@@ -351,7 +375,7 @@ static uint32_t fat_alloc_cluster(struct fat32_fs *fs, uint32_t prev_cluster, bo
                     fs->free_count--;
                 }
                 fs->next_free_hint = (c + 1u < end) ? (c + 1u) : 2u;
-                fat32_update_fsinfo(fs);
+                fs->fsinfo_dirty = true;
                 return c;
             }
         }
@@ -383,7 +407,8 @@ static void fat_free_chain(struct fat32_fs *fs, uint32_t first_cluster) {
     }
 
     if (changed) {
-        fat32_update_fsinfo(fs);
+        fs->fsinfo_dirty = true;
+        fat_sync_fs(fs);
     }
 }
 
@@ -408,7 +433,7 @@ static bool fat_write_dir_entry(struct fat32_fs *fs, uint32_t cluster, uint32_t 
         return false;
     }
     memcpy(fs->dir_sec_buf + off_in_sec, de, 32);
-    return ata_write_sectors(lba, 1, fs->dir_sec_buf);
+    return ata_write_sectors_noflush(lba, 1, fs->dir_sec_buf);
 }
 
 static void sfn_to_name(const uint8_t sfn[11], char out[VFS_NAME_MAX]) {
@@ -1011,6 +1036,7 @@ static int64_t fat32_open_op(void *fs_data, const char *rel_path, uint32_t flags
         if (!fat_create_entry(fs, parent_cl, leaf, ATTR_ARCHIVE, 0, 0, &fe)) {
             return -BRUNOS_ENOMEM;
         }
+        fat_sync_fs(fs);
         is_root = false;
     } else if (rc < 0) {
         return rc;
@@ -1037,6 +1063,7 @@ static int64_t fat32_open_op(void *fs_data, const char *rel_path, uint32_t flags
         }
         node->size = 0;
         fat_flush_node_meta(fs, node);
+        fat_sync_fs(fs);
     }
 
     struct fat32_handle *h = (struct fat32_handle *)kmalloc(sizeof(struct fat32_handle));
@@ -1126,15 +1153,34 @@ static int64_t fat32_read_op(struct vfs_file *file, void *buf, size_t len) {
         uint64_t lba = cluster_to_lba(fs, cl) + sec_in_cl;
         size_t rem_in_req = to_read - done;
 
-        /* Fast multi-sector direct read when aligned to sector boundary. */
+        /* Fast multi-sector direct read with contiguous cluster-run coalescing. */
         if (off_in_sec == 0 && rem_in_req >= 512u) {
-            uint32_t sec_rem_in_cl = fs->sectors_per_cluster - sec_in_cl;
-            uint32_t sec_want = (uint32_t)(rem_in_req / 512u);
-            uint32_t secs = (sec_want < sec_rem_in_cl) ? sec_want : sec_rem_in_cl;
-            if (!ata_read_sectors(lba, secs, dst + done)) {
+            uint32_t max_secs = (uint32_t)(rem_in_req / 512u);
+            if (max_secs > 128u) max_secs = 128u;
+            uint32_t run_secs = fs->sectors_per_cluster - sec_in_cl;
+            if (run_secs > max_secs) run_secs = max_secs;
+
+            uint32_t cur_cl_idx = cl_idx;
+            uint32_t last_cl = cl;
+            while (run_secs < max_secs) {
+                uint32_t next_cl = 0;
+                if (!fat_seek_cluster(fs, h, cur_cl_idx + 1u, false, &next_cl)) {
+                    break;
+                }
+                if (next_cl != last_cl + 1u) {
+                    break;
+                }
+                last_cl = next_cl;
+                cur_cl_idx++;
+                uint32_t add = max_secs - run_secs;
+                if (add > fs->sectors_per_cluster) add = fs->sectors_per_cluster;
+                run_secs += add;
+            }
+
+            if (!ata_read_sectors(lba, run_secs, dst + done)) {
                 return (done > 0) ? (int64_t)done : -BRUNOS_EINVAL;
             }
-            size_t bytes = (size_t)secs * 512u;
+            size_t bytes = (size_t)run_secs * 512u;
             done += bytes;
             file->offset += bytes;
         } else {
@@ -1188,13 +1234,34 @@ static int64_t fat32_write_op(struct vfs_file *file, const void *buf, size_t len
         size_t rem_in_req = len - done;
 
         if (off_in_sec == 0 && rem_in_req >= 512u) {
-            uint32_t sec_rem_in_cl = fs->sectors_per_cluster - sec_in_cl;
-            uint32_t sec_want = (uint32_t)(rem_in_req / 512u);
-            uint32_t secs = (sec_want < sec_rem_in_cl) ? sec_want : sec_rem_in_cl;
-            if (!ata_write_sectors(lba, secs, src + done)) {
+            uint32_t max_secs = (uint32_t)(rem_in_req / 512u);
+            if (max_secs > 128u) max_secs = 128u;
+            uint32_t run_secs = fs->sectors_per_cluster - sec_in_cl;
+            if (run_secs > max_secs) run_secs = max_secs;
+
+            uint32_t cur_cl_idx = cl_idx;
+            uint32_t last_cl = cl;
+            while (run_secs < max_secs) {
+                uint32_t next_cl = 0;
+                if (!fat_seek_cluster(fs, h, cur_cl_idx + 1u, true, &next_cl)) {
+                    break;
+                }
+                if (next_cl != last_cl + 1u) {
+                    break;
+                }
+                last_cl = next_cl;
+                cur_cl_idx++;
+                uint32_t add = max_secs - run_secs;
+                if (add > fs->sectors_per_cluster) add = fs->sectors_per_cluster;
+                run_secs += add;
+            }
+
+            if (!ata_write_sectors_noflush(lba, run_secs, src + done)) {
+                fat_flush_node_meta(fs, n);
+                fat_sync_fs(fs);
                 return (done > 0) ? (int64_t)done : -BRUNOS_EINVAL;
             }
-            size_t bytes = (size_t)secs * 512u;
+            size_t bytes = (size_t)run_secs * 512u;
             done += bytes;
             file->offset += bytes;
         } else {
@@ -1206,7 +1273,9 @@ static int64_t fat32_write_op(struct vfs_file *file, const void *buf, size_t len
                 }
             }
             memcpy(sec_buf + off_in_sec, src + done, chunk);
-            if (!ata_write_sectors(lba, 1, sec_buf)) {
+            if (!ata_write_sectors_noflush(lba, 1, sec_buf)) {
+                fat_flush_node_meta(fs, n);
+                fat_sync_fs(fs);
                 return (done > 0) ? (int64_t)done : -BRUNOS_EINVAL;
             }
             done += chunk;
@@ -1219,6 +1288,7 @@ static int64_t fat32_write_op(struct vfs_file *file, const void *buf, size_t len
     }
 
     fat_flush_node_meta(fs, n);
+    fat_sync_fs(fs);
     return (int64_t)done;
 }
 
@@ -1403,6 +1473,7 @@ static int64_t fat32_mkdir_op(void *fs_data, const char *rel_path) {
         fat_free_chain(fs, new_cl);
         return -BRUNOS_ENOMEM;
     }
+    fat_sync_fs(fs);
     return 0;
 }
 
@@ -1433,6 +1504,8 @@ static int64_t fat32_unlink_op(void *fs_data, const char *rel_path, bool must_be
     fat_mark_deleted(fs, &fe);
     if (cl != 0) {
         fat_free_chain(fs, cl);
+    } else {
+        fat_sync_fs(fs);
     }
     return 0;
 }
@@ -1503,6 +1576,7 @@ static int64_t fat32_rename_op(void *fs_data, const char *old_rel, bool old_must
             strcpy(n->name, new_leaf);
         }
     }
+    fat_sync_fs(fs);
     return 0;
 }
 

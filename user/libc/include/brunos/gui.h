@@ -67,6 +67,19 @@ int64_t win_present(uint32_t win_id, const struct win_rect *damage);
 int64_t win_poll_event(uint32_t win_id, struct win_event *out);
 int64_t win_wait_event(uint32_t win_id, struct win_event *out, uint32_t wait_ms);
 
+#define WALL_MODE_SOLID 0u
+#define WALL_MODE_IMAGE 1u
+
+struct wallpaper_req {
+    uint32_t mode;
+    uint32_t color;
+    uint32_t width;
+    uint32_t height;
+    uint64_t pixels;
+};
+
+int64_t win_set_wallpaper(const struct wallpaper_req *req);
+
 const uint8_t *font8x16_glyph(char c);
 void gfx_fill_rect(const struct win_info *win, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color);
 void gfx_draw_border(const struct win_info *win, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color);

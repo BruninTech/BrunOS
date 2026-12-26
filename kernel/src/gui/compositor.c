@@ -27,6 +27,9 @@
 #define USER_WINBUF_BASE  0x0000600000000000ULL
 #define BACKBUF_BASE_VA   KGUI_REGION_BASE
 #define WINBUF_KBASE_VA   (KGUI_REGION_BASE + 8ULL * 1024ULL * 1024ULL)
+#define WALLBUF_KBASE_VA  (KGUI_REGION_BASE + 72ULL * 1024ULL * 1024ULL)
+#define CTX_MENU_W        184
+#define CTX_MENU_H        34
 
 #define TASKBAR_H         38
 #define TITLEBAR_H        28
@@ -142,6 +145,17 @@ static int32_t g_sw = 1024;
 static int32_t g_sh = 768;
 static uint32_t *g_backbuf = NULL;
 static size_t g_backbuf_pages = 0;
+
+static uint32_t g_wall_mode = WALL_MODE_SOLID;
+static uint32_t g_desktop_color = COL_DESKTOP;
+static uint32_t *g_wallbuf = NULL;
+static size_t g_wallbuf_pages = 0;
+static bool g_pending_wall_apply = false;
+
+static bool g_ctx_open = false;
+static int32_t g_ctx_x = 0;
+static int32_t g_ctx_y = 0;
+static bool g_ctx_hover = false;
 
 static struct gui_window g_wins[GUI_MAX_WINDOWS];
 static uint32_t g_zorder[GUI_MAX_WINDOWS]; /* indices into g_wins, 0=bottom */
@@ -464,6 +478,27 @@ static struct g_rect desktop_icon_rect(int idx) {
     };
 }
 
+static struct g_rect ctx_menu_rect(void) {
+    return (struct g_rect){ g_ctx_x, g_ctx_y, CTX_MENU_W, CTX_MENU_H };
+}
+
+static void bb_draw_ctx_menu(struct g_rect clip) {
+    if (!g_ctx_open) return;
+    struct g_rect mr = ctx_menu_rect();
+    struct g_rect mv;
+    if (!rect_intersect(mr, clip, &mv)) return;
+    bb_fill_rect(mr, COL_MENU_BG, clip);
+    bb_fill_rect((struct g_rect){ mr.x, mr.y, mr.w, 1 }, COL_BORDER_ACT, clip);
+    bb_fill_rect((struct g_rect){ mr.x, mr.y + mr.h - 1, mr.w, 1 }, COL_BORDER_ACT, clip);
+    bb_fill_rect((struct g_rect){ mr.x, mr.y, 1, mr.h }, COL_BORDER_ACT, clip);
+    bb_fill_rect((struct g_rect){ mr.x + mr.w - 1, mr.y, 1, mr.h }, COL_BORDER_ACT, clip);
+    struct g_rect ir = { mr.x + 2, mr.y + 2, mr.w - 4, mr.h - 4 };
+    if (g_ctx_hover) {
+        bb_fill_rect(ir, COL_MENU_HOVER, clip);
+    }
+    bb_draw_text(mr.x + 12, mr.y + 9, "Wallpaper settings", COL_WHITE, clip);
+}
+
 static void bb_draw_desktop_icon(int idx, struct g_rect clip) {
     struct g_rect r = desktop_icon_rect(idx);
     struct g_rect iv;
@@ -519,19 +554,31 @@ static void bb_draw_desktop_icon(int idx, struct g_rect clip) {
     const char *lbl = g_icon_labels[idx];
     int32_t lw = (int32_t)strlen(lbl) * FONT_WIDTH;
     int32_t lx = r.x + (r.w - lw) / 2;
+    if (g_wall_mode == WALL_MODE_IMAGE && g_wallbuf != NULL) {
+        bb_draw_text(lx + 1, r.y + 49, lbl, 0x00000000u, clip);
+    }
     bb_draw_text(lx, r.y + 48, lbl, COL_WHITE, clip);
 }
 
 static void bb_draw_desktop(struct g_rect clip) {
-    bb_fill_rect(clip, COL_DESKTOP, clip);
+    if (g_wall_mode == WALL_MODE_IMAGE && g_wallbuf != NULL) {
+        size_t row_bytes = (size_t)clip.w * 4u;
+        for (int32_t r = 0; r < clip.h; r++) {
+            uint32_t *dst = g_backbuf + (int64_t)(clip.y + r) * g_sw + clip.x;
+            const uint32_t *src = g_wallbuf + (int64_t)(clip.y + r) * g_sw + clip.x;
+            memcpy(dst, src, row_bytes);
+        }
+    } else {
+        bb_fill_rect(clip, g_desktop_color, clip);
+        /* Subtle geometric corner accent on solid wallpaper. */
+        int32_t bx = g_sw - 180;
+        int32_t by = g_sh - TASKBAR_H - 44;
+        bb_draw_logo(bx, by, 10, clip);
+        bb_draw_text(bx + 32, by + 3, "BrunOS 64", COL_DESKTOP_ACC, clip);
+    }
     for (int i = 0; i < DESKTOP_ICON_CNT; i++) {
         bb_draw_desktop_icon(i, clip);
     }
-    /* Subtle geometric corner accent (flat Windows 8.1 look). */
-    int32_t bx = g_sw - 180;
-    int32_t by = g_sh - TASKBAR_H - 44;
-    bb_draw_logo(bx, by, 10, clip);
-    bb_draw_text(bx + 32, by + 3, "BrunOS 64", COL_DESKTOP_ACC, clip);
 }
 
 static void bb_draw_window(const struct gui_window *w, struct g_rect clip) {
@@ -707,12 +754,197 @@ static void compose_rect_locked(struct g_rect clip) {
     }
     bb_draw_taskbar(clip);
     bb_draw_start_menu(clip);
+    bb_draw_ctx_menu(clip);
     bb_draw_cursor(clip);
 }
 
 /* =========================================================================
  * Public Compositor Lifecycle & Window API
  * ========================================================================= */
+static void free_wallbuf_locked(void) {
+    if (g_wallbuf == NULL) return;
+    uint64_t pmm_before = pmm_free_page_count();
+    for (size_t p = 0; p < g_wallbuf_pages; p++) {
+        uint64_t phys = 0;
+        if (vmm_unmap_page(vmm_kernel_space(),
+                           WALLBUF_KBASE_VA + (uint64_t)p * PAGE_SIZE, &phys) && phys != 0) {
+            pmm_free_page(phys);
+        }
+    }
+    g_wallbuf = NULL;
+    g_wallbuf_pages = 0;
+    uint64_t pmm_after = pmm_free_page_count();
+    if (g_gui_initialized && pmm_after > pmm_before) {
+        g_base_pmm += (pmm_after - pmm_before);
+    }
+}
+
+static bool alloc_wallbuf_locked(void) {
+    if (g_wallbuf != NULL) return true;
+    uint64_t pmm_before = pmm_free_page_count();
+    size_t pages = g_backbuf_pages;
+    uint64_t map_flags = VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_NX;
+    for (size_t p = 0; p < pages; p++) {
+        uint64_t phys = pmm_alloc_page_zeroed();
+        if (phys == 0 || !vmm_map_page(vmm_kernel_space(),
+                                       WALLBUF_KBASE_VA + (uint64_t)p * PAGE_SIZE,
+                                       phys, map_flags)) {
+            if (phys != 0) pmm_free_page(phys);
+            for (size_t j = 0; j < p; j++) {
+                uint64_t op = 0;
+                if (vmm_unmap_page(vmm_kernel_space(),
+                                   WALLBUF_KBASE_VA + (uint64_t)j * PAGE_SIZE, &op) && op != 0) {
+                    pmm_free_page(op);
+                }
+            }
+            return false;
+        }
+    }
+    g_wallbuf = (uint32_t *)(uintptr_t)WALLBUF_KBASE_VA;
+    g_wallbuf_pages = pages;
+    uint64_t pmm_after = pmm_free_page_count();
+    if (g_gui_initialized && pmm_before > pmm_after) {
+        g_base_pmm -= (pmm_before - pmm_after);
+    }
+    return true;
+}
+
+int64_t gui_set_wallpaper(struct vmm_space *space, const struct wallpaper_req *req) {
+    if (req == NULL) return -BRUNOS_EINVAL;
+    if (req->mode == WALL_MODE_SOLID) {
+        uint64_t irq = spin_lock_irqsave(&g_gui_lock);
+        g_desktop_color = req->color;
+        g_wall_mode = WALL_MODE_SOLID;
+        free_wallbuf_locked();
+        damage_locked(0, 0, g_sw, g_sh);
+        spin_unlock_irqrestore(&g_gui_lock, irq);
+        kprintf("[GUI] Wallpaper set to solid color 0x%06x\n", req->color & 0xFFFFFFu);
+        return 0;
+    }
+    if (req->mode != WALL_MODE_IMAGE) {
+        return -BRUNOS_EINVAL;
+    }
+    if (req->width != (uint32_t)g_sw || req->height != (uint32_t)g_sh) {
+        return -BRUNOS_EINVAL;
+    }
+    size_t bytes = (size_t)g_sw * (size_t)g_sh * 4u;
+    if (!vmm_validate_user_range(space, (const void *)(uintptr_t)req->pixels, bytes, false)) {
+        return -BRUNOS_EFAULT;
+    }
+    uint64_t irq = spin_lock_irqsave(&g_gui_lock);
+    if (!alloc_wallbuf_locked()) {
+        spin_unlock_irqrestore(&g_gui_lock, irq);
+        return -BRUNOS_ENOMEM;
+    }
+    memcpy(g_wallbuf, (const void *)(uintptr_t)req->pixels, bytes);
+    g_wall_mode = WALL_MODE_IMAGE;
+    damage_locked(0, 0, g_sw, g_sh);
+    spin_unlock_irqrestore(&g_gui_lock, irq);
+    kprintf("[GUI] Wallpaper set to cached image (%dx%d)\n", g_sw, g_sh);
+    return 0;
+}
+
+struct wall_cache_hdr {
+    char magic[4];
+    uint32_t width;
+    uint32_t height;
+    uint32_t reserved;
+};
+
+static uint32_t parse_hex_color(const char *s, uint32_t fallback) {
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
+    else if (s[0] == '#') s++;
+    uint32_t val = 0;
+    int digits = 0;
+    while (*s != '\0' && digits < 8) {
+        char c = *s++;
+        int d = -1;
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+        else break;
+        val = (val << 4) | (uint32_t)d;
+        digits++;
+    }
+    return (digits > 0) ? (val & 0x00FFFFFFu) : fallback;
+}
+
+static void gui_load_saved_wallpaper(void) {
+    g_wall_mode = WALL_MODE_SOLID;
+    g_desktop_color = COL_DESKTOP;
+    g_pending_wall_apply = false;
+
+    struct vfs_file *cf = NULL;
+    if (vfs_kernel_open("/disk/System/wallpaper.cfg", VFS_O_RDONLY, &cf) != 0) {
+        return;
+    }
+    char cfg[384];
+    int64_t n = vfs_kernel_read(cf, cfg, sizeof(cfg) - 1);
+    vfs_kernel_close(cf);
+    if (n <= 0) return;
+    cfg[n] = '\0';
+
+    bool want_image = false;
+    char img_path[VFS_PATH_MAX];
+    img_path[0] = '\0';
+
+    char *p = cfg;
+    while (*p != '\0') {
+        char *line = p;
+        while (*p != '\0' && *p != '\n' && *p != '\r') p++;
+        if (*p != '\0') { *p++ = '\0'; while (*p == '\n' || *p == '\r') p++; }
+        if (strncmp(line, "mode=image", 10) == 0) want_image = true;
+        else if (strncmp(line, "mode=solid", 10) == 0) want_image = false;
+        else if (strncmp(line, "color=", 6) == 0) g_desktop_color = parse_hex_color(line + 6, COL_DESKTOP);
+        else if (strncmp(line, "path=", 5) == 0) {
+            strncpy(img_path, line + 5, sizeof(img_path) - 1);
+            img_path[sizeof(img_path) - 1] = '\0';
+        }
+    }
+
+    if (!want_image || img_path[0] == '\0') {
+        kprintf("[GUI] Restored solid wallpaper 0x%06x\n", g_desktop_color);
+        return;
+    }
+
+    struct vfs_stat st;
+    if (vfs_stat(img_path, &st) != 0 || st.type != VFS_TYPE_FILE) {
+        kprintf("[GUI] Saved wallpaper missing (%s); falling back to solid 0x%06x\n",
+                img_path, g_desktop_color);
+        return;
+    }
+
+    struct vfs_file *cache = NULL;
+    if (vfs_kernel_open("/disk/System/wallpaper.cache", VFS_O_RDONLY, &cache) == 0) {
+        struct wall_cache_hdr hdr;
+        memset(&hdr, 0, sizeof(hdr));
+        int64_t hr = vfs_kernel_read(cache, &hdr, sizeof(hdr));
+        size_t need = (size_t)g_sw * (size_t)g_sh * 4u;
+        if (hr == (int64_t)sizeof(hdr) && memcmp(hdr.magic, "BWAL", 4) == 0 &&
+            hdr.width == (uint32_t)g_sw && hdr.height == (uint32_t)g_sh) {
+            if (alloc_wallbuf_locked()) {
+                size_t got = 0;
+                uint8_t *dst = (uint8_t *)g_wallbuf;
+                while (got < need) {
+                    int64_t r = vfs_kernel_read(cache, dst + got, need - got);
+                    if (r <= 0) break;
+                    got += (size_t)r;
+                }
+                if (got == need) {
+                    g_wall_mode = WALL_MODE_IMAGE;
+                    vfs_kernel_close(cache);
+                    kprintf("[GUI] Restored cached wallpaper (%dx%d) from /disk\n", g_sw, g_sh);
+                    return;
+                }
+                free_wallbuf_locked();
+            }
+        }
+        vfs_kernel_close(cache);
+    }
+
+    g_pending_wall_apply = true;
+}
+
 void gui_init(void) {
     g_sw = (int32_t)fb_width();
     g_sh = (int32_t)fb_height();
@@ -754,6 +986,10 @@ void gui_init(void) {
     g_drawn_cur_x = g_cur_x;
     g_drawn_cur_y = g_cur_y;
     g_last_clock_sec = UINT32_MAX;
+    g_ctx_open = false;
+    g_ctx_hover = false;
+
+    gui_load_saved_wallpaper();
 
     g_base_pmm = pmm_free_page_count();
     g_base_heap_used = heap_used_bytes();
@@ -1108,6 +1344,18 @@ static struct gui_window *hit_test_window_locked(int32_t x, int32_t y) {
 static void handle_mouse_click_locked(int32_t mx, int32_t my, uint8_t btns,
                                       uint64_t *out_kill_pid, uint32_t *out_kill_wid,
                                       int *out_menu_action) {
+    /* 0. Desktop right-click context menu */
+    if (g_ctx_open) {
+        struct g_rect cr = ctx_menu_rect();
+        g_ctx_open = false;
+        g_ctx_hover = false;
+        damage_rect_locked(cr);
+        if (point_in_rect(mx, my, cr)) {
+            *out_menu_action = 100; /* open Wallpaper Settings */
+            return;
+        }
+    }
+
     /* 1. Start Menu popup */
     if (g_start_open) {
         struct g_rect mr = start_menu_rect();
@@ -1256,7 +1504,9 @@ static void handle_mouse_click_locked(int32_t mx, int32_t my, uint8_t btns,
 }
 
 static void execute_menu_action(int action) {
-    if (action >= 0 && action < DESKTOP_ICON_CNT) {
+    if (action == 100) {
+        (void)process_spawn_path("/initrd/bin/wallpaper.elf", 0, NULL);
+    } else if (action >= 0 && action < DESKTOP_ICON_CNT) {
         (void)process_spawn_path(g_app_paths[action], 0, NULL);
     } else if (action == 5) {
         g_wants_shell = true;
@@ -1291,6 +1541,14 @@ void gui_step(void) {
             g_cur_y = mev.y;
             damage_locked(g_cur_x, g_cur_y, CURSOR_W, CURSOR_H);
 
+            if (g_ctx_open) {
+                struct g_rect cmr = ctx_menu_rect();
+                bool nh = point_in_rect(mev.x, mev.y, cmr);
+                if (nh != g_ctx_hover) {
+                    g_ctx_hover = nh;
+                    damage_rect_locked(cmr);
+                }
+            }
             if (g_start_open) {
                 struct g_rect mr = start_menu_rect();
                 int32_t nh = -1;
@@ -1374,7 +1632,20 @@ void gui_step(void) {
             }
             if (mev.changed & (MOUSE_BTN_RIGHT | MOUSE_BTN_MIDDLE)) {
                 struct gui_window *fw = find_win_by_id_locked(g_focused_id);
-                if (fw != NULL && !fw->minimized) {
+                bool hit_any_win = (hit_test_window_locked(mev.x, mev.y) != NULL);
+                if ((mev.changed & MOUSE_BTN_RIGHT) && (mev.buttons & MOUSE_BTN_RIGHT) &&
+                    !hit_any_win && mev.y < g_sh - TASKBAR_H && !g_start_open) {
+                    if (g_ctx_open) damage_rect_locked(ctx_menu_rect());
+                    g_ctx_x = mev.x;
+                    g_ctx_y = mev.y;
+                    if (g_ctx_x + CTX_MENU_W > g_sw) g_ctx_x = g_sw - CTX_MENU_W - 2;
+                    if (g_ctx_y + CTX_MENU_H > g_sh - TASKBAR_H) g_ctx_y = g_sh - TASKBAR_H - CTX_MENU_H - 2;
+                    if (g_ctx_x < 0) g_ctx_x = 0;
+                    if (g_ctx_y < 0) g_ctx_y = 0;
+                    g_ctx_open = true;
+                    g_ctx_hover = false;
+                    damage_rect_locked(ctx_menu_rect());
+                } else if (fw != NULL && !fw->minimized) {
                     struct g_rect cr = win_client_rect(fw);
                     if (point_in_rect(mev.x, mev.y, cr)) {
                         struct win_event wev;
@@ -1476,6 +1747,11 @@ void gui_step(void) {
     if (menu_action >= 0) {
         execute_menu_action(menu_action);
     }
+    if (g_pending_wall_apply) {
+        g_pending_wall_apply = false;
+        static const char *const wargv[3] = { "wallpaper", "--apply", NULL };
+        (void)process_spawn_path("/initrd/bin/wallpaper.elf", 2, wargv);
+    }
     if (check_mem) {
         sched_reap_zombies();
         kprintf("[GUI] Memory check: wins=0 pmm=%lu/%lu heap_used=%lu/%lu heap_free=%lu/%lu open_files=%lu\n",
@@ -1528,6 +1804,8 @@ void gui_suspend(void) {
     g_wants_shell = false;
     g_wants_desktop = false;
     g_start_open = false;
+    g_ctx_open = false;
+    g_ctx_hover = false;
     g_dragging = false;
     g_mouse_win_id = 0;
     spin_unlock_irqrestore(&g_gui_lock, irq);

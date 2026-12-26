@@ -676,6 +676,18 @@ int64_t syscall_dispatch(struct syscall_frame *frame) {
             ret = 0;
         }
         break;
+    case SYS_WALLPAPER: {
+        struct vmm_space *space = thread_current_space();
+        if (!vmm_validate_user_range(space, (const void *)(uintptr_t)arg1,
+                                     sizeof(struct wallpaper_req), false)) {
+            ret = -BRUNOS_EFAULT;
+        } else {
+            struct wallpaper_req kreq;
+            memcpy(&kreq, (const void *)(uintptr_t)arg1, sizeof(kreq));
+            ret = gui_set_wallpaper(space, &kreq);
+        }
+        break;
+    }
     default:
         ret = -BRUNOS_ENOSYS;
         break;

@@ -11,7 +11,7 @@
     - `build/brunos64.iso` (default entry 1: `mode=gui`)
     - `build/brunos64-shell.iso` (entry 2: `mode=shell`)
     - `build/brunos64-test.iso` (entry 3: `mode=test`)
-  - `make test` runs all 6 suites: `test_qemu.sh` (`mode=test`), `test_brunsh.sh` (`mode=shell`), `test_disk.sh` (ATA + FAT32 LFN persistence + `fsck.fat`), `test_gui.sh` (`mode=gui`), `test_desktop_switch.sh` (Part 2 desktop round-trip + easter egg), and `test_doom.sh` (`mode=gui`, DOOM).
+  - `make test` runs all 7 suites: `test_qemu.sh` (`mode=test`), `test_brunsh.sh` (`mode=shell`), `test_disk.sh` (ATA + FAT32 LFN persistence + `fsck.fat`), `test_gui.sh` (`mode=gui`), `test_desktop_switch.sh` (Part 2 desktop round-trip + easter egg), `test_doom.sh` (`mode=gui`, DOOM), and `test_wallpaper.sh` (Part 3 wallpapers, PNG/JPEG/BMP, `wall.png`, reboot cache restore, `fsck.fat`).
 - **Milestones 1–9 (Verified)**
   - Legacy BIOS + Limine 12.12.0 (base rev 6), COM1 serial, dynamic framebuffer (`1024x768x32`), 8×16 font (ASCII + Latin-1 ABNT2 glyphs), `kprintf`/`ksnprintf`.
   - GDT + TSS (`IST1` for `#DF`), IDT, BSOD panic screen (`gui_force_unlock()` added so panic screens always render over GUI).
@@ -100,9 +100,31 @@
   - Added `desktop` to `brunsh` builtins and `help`; running `desktop` in a terminal while already on the desktop prints `You're already in the desktop. Nice try.` (Easter egg).
   - **Verification (`scripts/test_desktop_switch.sh`)**: opened About + Terminal, ran `help` and `desktop` (verified easter egg), switched to text-mode `brunsh`, ran `desktop` (verified `[GUI] Returned to desktop (2 window(s) preserved)` with spotless rendering), closed both windows, exact zero leaks: `wins=0 pmm=125400/125400 heap_used=5312/5312 heap_free=255712/255712 open_files=0`.
   - Screenshots visually inspected: `p2_easter_egg.png`, `p2_text_brunsh.png`, `p2_back_to_desktop.png`.
+- **Post-M12 Part 3: Wallpapers (Verified)**
+  - **Vendored Decoder (`vendor/stb/stb_image.h`)**: dual-licensed **MIT License / Public Domain (Unlicense)**, compiled without TLS/stdio for PNG (8-bit & 16-bit), JPEG, and BMP only.
+  - **Kernel & Libc Support (`uapi/syscall.h`, `uapi/gui.h`, `compositor.c`, `syscall.c`, `stdlib.c`)**:
+    - Added `SYS_WALLPAPER` (28), `WALL_MODE_SOLID`/`WALL_MODE_IMAGE`, `struct wallpaper_req`, and `win_set_wallpaper()`.
+    - Cached desktop wallpaper buffer (`WALLBUF_KBASE_VA = KGUI_REGION_BASE + 72 MiB`) blitted with fast `memcpy` on redraw; 1px black drop shadow behind icon labels over image wallpapers; adjusts `g_base_pmm` on wallbuf alloc/free so leak checks stay exact.
+    - Right-clicking empty desktop opens a context menu with `"Wallpaper settings"` spawning `/initrd/bin/wallpaper.elf`.
+    - `gui_load_saved_wallpaper()` restores `/disk/System/wallpaper.cfg` and cached `/disk/System/wallpaper.cache` (`"BWAL"` header + raw XRGB8888 pixels) on boot, falling back to solid color if missing/corrupt.
+    - Enhanced `user/libc/src/stdlib.c` `realloc()` to grow in-place (adjacent free merge + tail `sys_sbrk` extension) so decoding large PNGs avoids doubling peak RAM.
+  - **ATA/FAT32 Writeback & Coalescing Optimization (`ata.h`, `ata.c`, `fat32.c`)**:
+    - Added `ata_write_sectors_noflush()` and `ata_flush()` so each VFS mutating call issues one `CACHE FLUSH` instead of one per sector/cluster.
+    - Added dirty-bit FAT sector writeback cache (`fat_sec_dirty`) and contiguous cluster-run coalescing (up to 128 sectors / 64 KiB bursts) in both `fat32_read_op()` and `fat32_write_op()`, making 3.14 MiB cache writes and 44 MiB `wall.png` reads orders of magnitude faster on 512-byte-cluster FAT32 volumes.
+  - **Wallpaper Settings App (`user/apps/wallpaper/stb_impl.c`, `user/apps/wallpaper/main.c`)**:
+    - 12 curated solid color swatches (default `#0F2942` Dark Blue) + `/disk` file browser starting at `/disk/Pictures`.
+    - Streaming `stbi_io_callbacks` reader + 3-channel RGB decode with `64 MiB` file-size guard and `8192px / 32MP` dimension guard before decoding.
+    - Aspect-preserving center-crop (`cover` fit, zero stretching) with 2D box-filter downscaling and 16.16 fixed-point bilinear upscaling.
+    - 512-byte-aligned `/disk/System/wallpaper.cache` writes; `--apply` CLI mode; clean error messages for corrupt/huge/missing files without crashing.
+  - **Verification (`scripts/test_wallpaper.sh` + full 7-suite `make test`)**:
+    - Confirmed `ensure_disk.sh` works without `wall.png` and never overwrites existing user files.
+    - Tested right-click context menu, solid color persistence across reboot, corrupt `a_bad.png` & huge `b_huge.png` rejection, `c_sample.bmp`, `d_sample.jpg`, real 44 MiB `5000×2813` 16-bit `wall.png` decode/scale/cache, and instant reboot restore (`[GUI] Restored cached wallpaper (1024x768) from /disk`).
+    - Exact zero leaks verified: `wins=0 pmm=125274/125274` (solid) and `pmm=124504/124504 heap_used=5552/5552 heap_free=255408/255408 open_files=0` (after all 5 image tests).
+    - Host `fsck.fat -n -v`: **0 errors** (`12 files, 97622/258078 clusters`).
+    - Screenshots captured & inspected: `p3_context_menu.png`, `p3_settings.png`, `p3_solid_reboot.png`, `p3_bad_img.png`, `p3_wall_png.png`, `p3_wall_reboot.png`.
 
 ## Broken / Notes
-- `DOOM.WAD` is present in the project root and excluded from git via `.gitignore`.
+- `DOOM.WAD`, `wall.png`, and `brunos64-disk.img` (`*.img`) are excluded from git via `.gitignore` (full git history audited clean).
 - No sound/music backend yet (`FEATURE_SOUND` disabled).
 
 ## Next

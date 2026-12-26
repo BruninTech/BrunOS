@@ -61,6 +61,16 @@ DOOM_PORT_OBJ := build/obj/user/apps/doom/doomgeneric_brunos.o
 DOOM_KEYMAP_OBJ := build/obj/user/apps/doom/keymap.o
 DOOM_ELF := build/user/apps/doom.elf
 
+WALLPAPER_MAIN_OBJ := build/obj/user/apps/wallpaper/main.o
+WALLPAPER_STB_OBJ := build/obj/user/apps/wallpaper/stb_impl.o
+WALLPAPER_ELF := build/user/apps/wallpaper.elf
+
+STB_CFLAGS := --target=x86_64-elf -std=gnu11 -g -O2 \
+              -ffreestanding -fno-stack-protector -fno-stack-check -fno-lto -fno-PIC \
+              -m64 -march=x86-64 -msse -msse2 -mno-red-zone \
+              -Wall -Wno-unused -Wno-sign-compare -Wno-shift-negative-value \
+              -Iuser/libc/include -Ivendor/stb
+
 DOOM_CFLAGS := --target=x86_64-elf -std=gnu11 -g -O2 \
                -ffreestanding -fno-stack-protector -fno-stack-check -fno-lto -fno-PIC \
                -m64 -march=x86-64 -msse -msse2 -mno-red-zone \
@@ -133,11 +143,23 @@ $(DOOM_ELF): $(DOOM_PORT_OBJ) $(DOOM_KEYMAP_OBJ) $(DOOM_OBJS) $(USER_CRT0_OBJ) $
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) $(USER_CRT0_OBJ) $(DOOM_PORT_OBJ) $(DOOM_KEYMAP_OBJ) $(DOOM_OBJS) $(USER_LIBC_OBJS) -o $@
 
-$(INITRD_TAR): $(USER_TEST_ELFS) $(USER_APP_ELFS) $(DOOM_ELF) $(INITRD_STATIC_FILES)
+$(WALLPAPER_STB_OBJ): user/apps/wallpaper/stb_impl.c vendor/stb/stb_image.h
+	@mkdir -p $(dir $@)
+	$(CC) $(STB_CFLAGS) -c $< -o $@
+
+$(WALLPAPER_MAIN_OBJ): user/apps/wallpaper/main.c vendor/stb/stb_image.h
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -Ivendor/stb -c $< -o $@
+
+$(WALLPAPER_ELF): $(WALLPAPER_MAIN_OBJ) $(WALLPAPER_STB_OBJ) $(USER_CRT0_OBJ) $(USER_LIBC_OBJS) user/linker.ld
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) $(USER_CRT0_OBJ) $(WALLPAPER_MAIN_OBJ) $(WALLPAPER_STB_OBJ) $(USER_LIBC_OBJS) -o $@
+
+$(INITRD_TAR): $(USER_TEST_ELFS) $(USER_APP_ELFS) $(DOOM_ELF) $(WALLPAPER_ELF) $(INITRD_STATIC_FILES)
 	rm -rf $(INITRD_ROOT)
 	mkdir -p $(INITRD_ROOT)/bin $(INITRD_ROOT)/tests
 	cp -r initrd/. $(INITRD_ROOT)/
-	cp $(USER_APP_ELFS) $(DOOM_ELF) $(INITRD_ROOT)/bin/
+	cp $(USER_APP_ELFS) $(DOOM_ELF) $(WALLPAPER_ELF) $(INITRD_ROOT)/bin/
 	cp $(USER_TEST_ELFS) $(INITRD_ROOT)/tests/
 	tar --format=ustar -cf $(INITRD_TAR) -C $(INITRD_ROOT) .
 
@@ -214,6 +236,7 @@ test: $(ISO) $(SHELL_ISO) $(TEST_ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_gui.sh $(ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_desktop_switch.sh $(ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_doom.sh $(ISO)
+	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_wallpaper.sh $(ISO)
 
 clean:
 	rm -rf build serial.log /tmp/brunos-mon.sock

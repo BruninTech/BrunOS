@@ -25,6 +25,7 @@ int64_t gui_win_destroy(uint64_t owner_tid, uint32_t win_id);
 int64_t gui_win_present(uint64_t owner_tid, uint32_t win_id, const struct win_rect *damage);
 int64_t gui_win_poll_event(uint64_t owner_tid, uint32_t win_id,
                            struct win_event *out_ev, uint32_t wait_ms);
+int64_t gui_set_wallpaper(struct vmm_space *space, const struct wallpaper_req *req);
 void gui_cleanup_process(uint64_t owner_tid);
 
 #endif

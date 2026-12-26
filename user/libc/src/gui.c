@@ -34,6 +34,10 @@ int64_t win_wait_event(uint32_t win_id, struct win_event *out, uint32_t wait_ms)
     return sys_win_event(win_id, out, wait_ms);
 }
 
+int64_t win_set_wallpaper(const struct wallpaper_req *req) {
+    return sys_wallpaper(req);
+}
+
 void gfx_fill_rect(const struct win_info *win, int32_t x, int32_t y,
                    int32_t w, int32_t h, uint32_t color) {
     if (win == NULL || win->buffer == 0 || w <= 0 || h <= 0) {

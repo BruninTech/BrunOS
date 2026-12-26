@@ -265,7 +265,7 @@ bool ata_read_sectors(uint64_t lba, uint32_t count, void *buf) {
     return true;
 }
 
-bool ata_write_sectors(uint64_t lba, uint32_t count, const void *buf) {
+bool ata_write_sectors_noflush(uint64_t lba, uint32_t count, const void *buf) {
     if (!g_present || buf == NULL || count == 0) {
         return false;
     }
@@ -296,7 +296,15 @@ bool ata_write_sectors(uint64_t lba, uint32_t count, const void *buf) {
         cur += burst;
         rem -= burst;
     }
+    spin_unlock_irqrestore(&g_ata_lock, irq);
+    return true;
+}
 
+bool ata_flush(void) {
+    if (!g_present) {
+        return false;
+    }
+    uint64_t irq = spin_lock_irqsave(&g_ata_lock);
     if (!ata_wait_bsy_clear(g_io_base)) {
         spin_unlock_irqrestore(&g_ata_lock, irq);
         return false;
@@ -307,4 +315,8 @@ bool ata_write_sectors(uint64_t lba, uint32_t count, const void *buf) {
     bool ok = ata_wait_bsy_clear(g_io_base);
     spin_unlock_irqrestore(&g_ata_lock, irq);
     return ok;
+}
+
+bool ata_write_sectors(uint64_t lba, uint32_t count, const void *buf) {
+    return ata_write_sectors_noflush(lba, count, buf) && ata_flush();
 }
