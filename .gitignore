@@ -7,6 +7,7 @@ wall.png
 # Persistent disk images
 brunos64-disk.img
 *.img
+*.img.bak*
 
 # Music and audio files (never commit)
 *.mp3

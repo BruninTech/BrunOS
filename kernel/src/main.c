@@ -919,6 +919,7 @@ void kmain(void) {
     }
 
     vfs_init(module_request.response);
+    rtc_load_config();
     tty_init();
 
     ps2_init((int32_t)fb_width(), (int32_t)fb_height());

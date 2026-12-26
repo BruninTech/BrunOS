@@ -18,6 +18,7 @@ bool gui_is_initialized(void);
 bool gui_wants_shell(void);
 bool gui_wants_desktop(void);
 void gui_request_desktop(void);
+void gui_notify_time_changed(void);
 void gui_force_unlock(void);
 
 int64_t gui_win_create(uint64_t owner_tid, struct vmm_space *owner_space,

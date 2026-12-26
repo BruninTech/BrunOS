@@ -44,7 +44,7 @@ USER_CRT0_OBJ := build/obj/user/libc/crt0.asm.o
 USER_TEST_NAMES := hello float_a float_b crash_div0 crash_kmem bad_syscall argv_echo fd_leak_crash fs_test gui_crash gui_hung stdin_echo audio_mix_test
 USER_TEST_ELFS := $(patsubst %,build/user/tests/%.elf,$(USER_TEST_NAMES))
 
-USER_APP_NAMES := brunsh spin gui_demo gui_paint terminal filemgr editor about doom_launcher
+USER_APP_NAMES := brunsh spin gui_demo gui_paint terminal filemgr editor about doom_launcher timeset
 USER_APP_ELFS := $(patsubst %,build/user/apps/%.elf,$(USER_APP_NAMES))
 
 DOOM_SRC_NAMES := dummy am_map doomdef doomstat dstrings d_event d_items d_iwad d_loop d_main \
@@ -95,7 +95,7 @@ DOOM_CFLAGS := --target=x86_64-elf -std=gnu11 -g -O2 \
 
 INITRD_STATIC_FILES := $(shell find initrd -type f | sort)
 
-.PHONY: all run debug test clean add-music
+.PHONY: all run debug test clean add-music grow-disk
 
 all: $(ISO)
 
@@ -245,9 +245,14 @@ $(TEST_ISO): $(ISO)
 QEMU_ACCEL ?= $(shell if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then echo "-accel kvm -cpu host"; else echo "-accel tcg"; fi)
 QEMU_AUDIO ?= $(shell ./scripts/qemu_audio_flags.sh)
 
+add-music: export BRUNOS_SONGS_ENV = $(value SONGS)
 add-music:
-	@if [ -z "$(SONGS)" ]; then echo "Usage: make add-music SONGS=\"file1.mp3 file2.wav\"" >&2; exit 1; fi
-	DISK_IMG=$(DISK_IMG) ./scripts/add_music.sh $(SONGS)
+	@if [ -z "$$BRUNOS_SONGS_ENV" ]; then echo "Usage: make add-music SONGS=\"file1.mp3\"  (or a folder, or './scripts/add_music.sh file1 file2 ...')" >&2; exit 1; fi
+	@DISK_IMG="$(DISK_IMG)" ./scripts/add_music.sh --from-env
+
+grow-disk:
+	@if [ -z "$(SIZE)" ]; then echo "Usage: make grow-disk SIZE=2G" >&2; exit 1; fi
+	@DISK_IMG="$(DISK_IMG)" ./scripts/grow_disk.sh "$(SIZE)"
 
 run: $(ISO)
 	./scripts/ensure_disk.sh $(DISK_IMG)
@@ -271,6 +276,7 @@ test: $(ISO) $(SHELL_ISO) $(TEST_ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_doom.sh $(ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_wallpaper.sh $(ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_audio.sh $(ISO) $(SHELL_ISO)
+	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_fixes.sh $(ISO) $(SHELL_ISO)
 
 clean:
 	rm -rf build serial.log /tmp/brunos-mon.sock

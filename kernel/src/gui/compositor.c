@@ -28,8 +28,10 @@
 #define BACKBUF_BASE_VA   KGUI_REGION_BASE
 #define WINBUF_KBASE_VA   (KGUI_REGION_BASE + 8ULL * 1024ULL * 1024ULL)
 #define WALLBUF_KBASE_VA  (KGUI_REGION_BASE + 72ULL * 1024ULL * 1024ULL)
-#define CTX_MENU_W        184
-#define CTX_MENU_H        34
+#define CTX_MENU_W        204
+#define CTX_MENU_ITEM_H   30
+#define CTX_MENU_ITEMS    2
+#define CTX_MENU_H        (CTX_MENU_ITEMS * CTX_MENU_ITEM_H + 4)
 
 #define TASKBAR_H         38
 #define TITLEBAR_H        28
@@ -46,7 +48,7 @@
 #define DESKTOP_ICON_W    72
 #define DESKTOP_ICON_H    72
 #define DESKTOP_ICON_STEP 86
-#define CLOCK_W           86
+#define CLOCK_W           96
 #define LAYOUT_BADGE_W    58
 
 #define EV_QUEUE_SIZE     64u
@@ -155,7 +157,7 @@ static bool g_pending_wall_apply = false;
 static bool g_ctx_open = false;
 static int32_t g_ctx_x = 0;
 static int32_t g_ctx_y = 0;
-static bool g_ctx_hover = false;
+static int32_t g_ctx_hover = -1;
 
 static struct gui_window g_wins[GUI_MAX_WINDOWS];
 static uint32_t g_zorder[GUI_MAX_WINDOWS]; /* indices into g_wins, 0=bottom */
@@ -183,7 +185,7 @@ static int32_t g_menu_hover = -1;
 static int32_t g_selected_icon = -1;
 static int32_t g_last_icon_click = -1;
 static uint64_t g_last_icon_ms = 0;
-static uint32_t g_last_clock_sec = UINT32_MAX;
+static uint64_t g_last_clock_key = UINT64_MAX;
 
 static bool g_had_windows = false;
 static bool g_mem_checked = false;
@@ -487,6 +489,10 @@ static struct g_rect ctx_menu_rect(void) {
 
 static void bb_draw_ctx_menu(struct g_rect clip) {
     if (!g_ctx_open) return;
+    static const char *const ctx_labels[CTX_MENU_ITEMS] = {
+        "Wallpaper settings",
+        "Time & Date settings"
+    };
     struct g_rect mr = ctx_menu_rect();
     struct g_rect mv;
     if (!rect_intersect(mr, clip, &mv)) return;
@@ -495,11 +501,13 @@ static void bb_draw_ctx_menu(struct g_rect clip) {
     bb_fill_rect((struct g_rect){ mr.x, mr.y + mr.h - 1, mr.w, 1 }, COL_BORDER_ACT, clip);
     bb_fill_rect((struct g_rect){ mr.x, mr.y, 1, mr.h }, COL_BORDER_ACT, clip);
     bb_fill_rect((struct g_rect){ mr.x + mr.w - 1, mr.y, 1, mr.h }, COL_BORDER_ACT, clip);
-    struct g_rect ir = { mr.x + 2, mr.y + 2, mr.w - 4, mr.h - 4 };
-    if (g_ctx_hover) {
-        bb_fill_rect(ir, COL_MENU_HOVER, clip);
+    for (int i = 0; i < CTX_MENU_ITEMS; i++) {
+        struct g_rect ir = { mr.x + 2, mr.y + 2 + i * CTX_MENU_ITEM_H, mr.w - 4, CTX_MENU_ITEM_H };
+        if (g_ctx_hover == i) {
+            bb_fill_rect(ir, COL_MENU_HOVER, clip);
+        }
+        bb_draw_text(mr.x + 12, ir.y + 7, ctx_labels[i], COL_WHITE, clip);
     }
-    bb_draw_text(mr.x + 12, mr.y + 9, "Wallpaper settings", COL_WHITE, clip);
 }
 
 static void bb_draw_desktop_icon(int idx, struct g_rect clip) {
@@ -670,12 +678,15 @@ static void bb_draw_taskbar(struct g_rect clip) {
     struct g_rect lb = layout_badge_rect();
     bb_draw_text(lb.x + 8, tb.y + 11, kbd_layout_name(kbd_get_layout()), COL_TEXT_MUTED, clip);
 
-    uint32_t hh = 0, mm = 0, ss = 0;
-    rtc_get_time(&hh, &mm, &ss);
+    struct brunos_time_info ti;
+    rtc_get_info(&ti);
     char tbuf[16];
-    ksnprintf(tbuf, sizeof(tbuf), "%02u:%02u:%02u", hh, mm, ss);
+    char dbuf[16];
+    ksnprintf(tbuf, sizeof(tbuf), "%02u:%02u:%02u", ti.hour, ti.minute, ti.second);
+    ksnprintf(dbuf, sizeof(dbuf), "%02u/%02u/%04u", ti.day, ti.month, ti.year);
     struct g_rect ck = clock_rect();
-    bb_draw_text(ck.x + 11, tb.y + 11, tbuf, COL_TEXT_LIGHT, clip);
+    bb_draw_text(ck.x + 16, tb.y + 3,  tbuf, COL_TEXT_LIGHT, clip);
+    bb_draw_text(ck.x + 8,  tb.y + 20, dbuf, COL_TEXT_MUTED, clip);
 
     /* Window tabs */
     int32_t tx = START_BTN_W + 6;
@@ -998,9 +1009,9 @@ void gui_init(void) {
     g_cur_y = mouse_y();
     g_drawn_cur_x = g_cur_x;
     g_drawn_cur_y = g_cur_y;
-    g_last_clock_sec = UINT32_MAX;
+    g_last_clock_key = UINT64_MAX;
     g_ctx_open = false;
-    g_ctx_hover = false;
+    g_ctx_hover = -1;
 
     gui_load_saved_wallpaper();
 
@@ -1361,10 +1372,15 @@ static void handle_mouse_click_locked(int32_t mx, int32_t my, uint8_t btns,
     if (g_ctx_open) {
         struct g_rect cr = ctx_menu_rect();
         g_ctx_open = false;
-        g_ctx_hover = false;
+        g_ctx_hover = -1;
         damage_rect_locked(cr);
         if (point_in_rect(mx, my, cr)) {
-            *out_menu_action = 100; /* open Wallpaper Settings */
+            int item = (my - (cr.y + 2)) / CTX_MENU_ITEM_H;
+            if (item == 0) {
+                *out_menu_action = 100; /* open Wallpaper Settings */
+            } else if (item == 1) {
+                *out_menu_action = 101; /* open Time & Date Settings */
+            }
             return;
         }
     }
@@ -1400,6 +1416,10 @@ static void handle_mouse_click_locked(int32_t mx, int32_t my, uint8_t btns,
         if (point_in_rect(mx, my, layout_badge_rect())) {
             kbd_toggle_layout();
             damage_rect_locked(layout_badge_rect());
+            return;
+        }
+        if (point_in_rect(mx, my, clock_rect())) {
+            *out_menu_action = 101; /* open Time & Date Settings */
             return;
         }
 
@@ -1519,6 +1539,8 @@ static void handle_mouse_click_locked(int32_t mx, int32_t my, uint8_t btns,
 static void execute_menu_action(int action) {
     if (action == 100) {
         (void)process_spawn_path("/initrd/bin/wallpaper.elf", 0, NULL);
+    } else if (action == 101) {
+        (void)process_spawn_path("/initrd/bin/timeset.elf", 0, NULL);
     } else if (action >= 0 && action < DESKTOP_ICON_CNT) {
         (void)process_spawn_path(g_app_paths[action], 0, NULL);
     } else if (action == 6) {
@@ -1556,7 +1578,11 @@ void gui_step(void) {
 
             if (g_ctx_open) {
                 struct g_rect cmr = ctx_menu_rect();
-                bool nh = point_in_rect(mev.x, mev.y, cmr);
+                int32_t nh = -1;
+                if (point_in_rect(mev.x, mev.y, cmr)) {
+                    int32_t idx = (mev.y - (cmr.y + 2)) / CTX_MENU_ITEM_H;
+                    if (idx >= 0 && idx < CTX_MENU_ITEMS) nh = idx;
+                }
                 if (nh != g_ctx_hover) {
                     g_ctx_hover = nh;
                     damage_rect_locked(cmr);
@@ -1656,7 +1682,7 @@ void gui_step(void) {
                     if (g_ctx_x < 0) g_ctx_x = 0;
                     if (g_ctx_y < 0) g_ctx_y = 0;
                     g_ctx_open = true;
-                    g_ctx_hover = false;
+                    g_ctx_hover = -1;
                     damage_rect_locked(ctx_menu_rect());
                 } else if (fw != NULL && !fw->minimized) {
                     struct g_rect cr = win_client_rect(fw);
@@ -1717,15 +1743,23 @@ void gui_step(void) {
     }
 
     /* 3. Clock update & unresponsive app close timeout check */
-    uint32_t hh = 0, mm = 0, ss = 0;
-    rtc_get_time(&hh, &mm, &ss);
+    struct brunos_time_info ti;
+    rtc_get_info(&ti);
+    uint64_t clock_key = ((uint64_t)ti.second) |
+                         ((uint64_t)ti.minute << 6) |
+                         ((uint64_t)ti.hour << 12) |
+                         ((uint64_t)ti.day << 17) |
+                         ((uint64_t)ti.month << 22) |
+                         ((uint64_t)(ti.year & 0xFFFu) << 26) |
+                         ((uint64_t)((uint32_t)(ti.tz_offset_min + 1024)) << 38) |
+                         ((uint64_t)ti.rtc_local << 50);
     uint64_t now_ms = pit_uptime_ms();
 
     bool check_mem = false;
     {
         uint64_t irq = spin_lock_irqsave(&g_gui_lock);
-        if (ss != g_last_clock_sec) {
-            g_last_clock_sec = ss;
+        if (clock_key != g_last_clock_key) {
+            g_last_clock_key = clock_key;
             damage_rect_locked(clock_rect());
         }
         for (uint32_t i = 0; i < GUI_MAX_WINDOWS; i++) {
@@ -1822,7 +1856,7 @@ void gui_suspend(void) {
     g_wants_desktop = false;
     g_start_open = false;
     g_ctx_open = false;
-    g_ctx_hover = false;
+    g_ctx_hover = -1;
     g_dragging = false;
     g_mouse_win_id = 0;
     spin_unlock_irqrestore(&g_gui_lock, irq);
@@ -1849,6 +1883,15 @@ void gui_resume(void) {
     spin_unlock_irqrestore(&g_gui_lock, irq);
     gui_compose();
     kprintf("[GUI] Returned to desktop (%u window(s) preserved)\n", g_zcount);
+}
+
+void gui_notify_time_changed(void) {
+    uint64_t irq = spin_lock_irqsave(&g_gui_lock);
+    g_last_clock_key = UINT64_MAX;
+    if (g_gui_active) {
+        damage_rect_locked(clock_rect());
+    }
+    spin_unlock_irqrestore(&g_gui_lock, irq);
 }
 
 void gui_force_unlock(void) {

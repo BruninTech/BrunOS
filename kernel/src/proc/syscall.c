@@ -7,6 +7,7 @@
 #include "drivers/fb.h"
 #include "drivers/keyboard.h"
 #include "drivers/pit.h"
+#include "drivers/rtc.h"
 #include "drivers/serial.h"
 #include "drivers/tty.h"
 #include "fs/pipe.h"
@@ -23,6 +24,7 @@
 #include "uapi/gui.h"
 #include "uapi/syscall.h"
 #include "uapi/sysinfo.h"
+#include "uapi/time.h"
 
 #define IA32_EFER_MSR           0xC0000080u
 #define IA32_STAR_MSR           0xC0000081u
@@ -757,6 +759,32 @@ int64_t syscall_dispatch(struct syscall_frame *frame) {
     case SYS_AUDIO_CLOSE:
         ret = audio_close(thread_current_id(), (int)(int64_t)arg1);
         break;
+    case SYS_TIME_CTL: {
+        struct vmm_space *space = thread_current_space();
+        uint32_t op = (uint32_t)arg1;
+        struct brunos_time_info *user_ti = (struct brunos_time_info *)(uintptr_t)arg2;
+        if (!vmm_validate_user_range(space, user_ti, sizeof(*user_ti), op == TIME_OP_GET)) {
+            ret = -BRUNOS_EFAULT;
+        } else if (op == TIME_OP_GET) {
+            struct brunos_time_info kti;
+            memset(&kti, 0, sizeof(kti));
+            rtc_get_info(&kti);
+            memcpy(user_ti, &kti, sizeof(kti));
+            ret = 0;
+        } else if (op == TIME_OP_SET) {
+            struct brunos_time_info kreq;
+            memcpy(&kreq, user_ti, sizeof(kreq));
+            if (!rtc_set_config(kreq.tz_offset_min, kreq.rtc_local != 0)) {
+                ret = -BRUNOS_EINVAL;
+            } else {
+                gui_notify_time_changed();
+                ret = 0;
+            }
+        } else {
+            ret = -BRUNOS_EINVAL;
+        }
+        break;
+    }
     default:
         ret = -BRUNOS_ENOSYS;
         break;

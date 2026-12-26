@@ -1,6 +1,7 @@
 #include <brunos/fs.h>
 #include <brunos/syscall.h>
 #include <brunos/sysinfo.h>
+#include <brunos/time.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -19,7 +20,7 @@ static int  g_hist_count = 0;
 
 static const char *const g_builtins[] = {
     "help", "ls", "cd", "pwd", "cat", "echo", "mkdir", "rm",
-    "cp", "mv", "clear", "mem", "fetch", "desktop", "exit", "reboot", NULL
+    "cp", "mv", "clear", "mem", "fetch", "date", "desktop", "exit", "reboot", NULL
 };
 
 static void write_str(int fd, const char *s) {
@@ -502,6 +503,7 @@ static void cmd_help(int out_fd) {
         "  clear               Clear screen\n"
         "  mem                 Show memory usage\n"
         "  fetch               Show system summary\n"
+        "  date                Show current date, time, timezone and RTC mode\n"
         "  desktop             Return to the GUI desktop\n"
         "  exit [code]         Exit the shell\n"
         "  reboot              Reboot the system\n"
@@ -830,6 +832,21 @@ static void execute_line(char *line) {
         cmd_mem(out_fd);
     } else if (strcmp(cmd, "fetch") == 0) {
         cmd_fetch(out_fd);
+    } else if (strcmp(cmd, "date") == 0) {
+        struct brunos_time_info ti;
+        if (time_get(&ti) < 0) {
+            write_err("date", "time_get failed", -1);
+        } else {
+            int32_t mag = (ti.tz_offset_min < 0) ? -ti.tz_offset_min : ti.tz_offset_min;
+            out_printf(out_fd, "%04u-%02u-%02u %02u:%02u:%02u (UTC%c%02d:%02d, RTC=%s)\n"
+                               "HW RTC: %04u-%02u-%02u %02u:%02u:%02u\n",
+                       ti.year, ti.month, ti.day, ti.hour, ti.minute, ti.second,
+                       (ti.tz_offset_min < 0) ? '-' : '+',
+                       mag / 60, mag % 60,
+                       ti.rtc_local ? "LOCAL" : "UTC",
+                       ti.hw_year, ti.hw_month, ti.hw_day,
+                       ti.hw_hour, ti.hw_minute, ti.hw_second);
+        }
     } else if (strcmp(cmd, "desktop") == 0) {
         int64_t r = sys_desktop();
         if (r == -BRUNOS_EBUSY) {

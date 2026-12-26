@@ -213,11 +213,15 @@ static uint8_t lfn_checksum(const uint8_t sfn[11]) {
 }
 
 static void fat_get_now(uint16_t *out_time, uint16_t *out_date) {
-    uint32_t hh = 0, mm = 0, ss = 0;
-    rtc_get_time(&hh, &mm, &ss);
-    /* Valid FAT date: 2026-12-25 */
-    uint16_t date = (uint16_t)(((2026u - 1980u) << 9) | (12u << 5) | 25u);
-    uint16_t time = (uint16_t)((hh << 11) | (mm << 5) | (ss >> 1));
+    struct brunos_time_info ti;
+    rtc_get_info(&ti);
+    uint32_t year = ti.year;
+    if (year < 1980u) year = 1980u;
+    if (year > 2107u) year = 2107u;
+    uint32_t month = (ti.month >= 1u && ti.month <= 12u) ? ti.month : 1u;
+    uint32_t day = (ti.day >= 1u && ti.day <= 31u) ? ti.day : 1u;
+    uint16_t date = (uint16_t)(((year - 1980u) << 9) | (month << 5) | day);
+    uint16_t time = (uint16_t)((ti.hour << 11) | (ti.minute << 5) | (ti.second >> 1));
     *out_time = time;
     *out_date = date;
 }
@@ -1667,18 +1671,48 @@ void *fat32_mount(void) {
         }
     }
 
-    /* Compute exact free cluster count & first free hint across the FAT. */
+    /* Compute exact free cluster count & first free hint in fast 64-sector chunks. */
     uint32_t free_cnt = 0;
     uint32_t hint = 0;
     uint32_t end = g_fs.total_clusters + 2u;
-    for (uint32_t c = 2u; c < end; c++) {
-        uint32_t val = 0;
-        if (!fat_get_entry(&g_fs, c, &val)) {
-            return NULL;
+    const uint32_t chunk_secs = 64u;
+    uint8_t *fat_buf = (uint8_t *)kmalloc((size_t)chunk_secs * 512u);
+    if (fat_buf != NULL) {
+        uint32_t sec = 0;
+        while (sec < g_fs.fat_size_sectors) {
+            uint32_t nsec = g_fs.fat_size_sectors - sec;
+            if (nsec > chunk_secs) nsec = chunk_secs;
+            uint64_t lba = g_fs.part_lba + (uint64_t)g_fs.fat_start_lba + (uint64_t)sec;
+            if (!ata_read_sectors(lba, nsec, fat_buf)) {
+                kfree(fat_buf);
+                return NULL;
+            }
+            uint32_t entries = nsec * 128u;
+            uint32_t base_cl = sec * 128u;
+            for (uint32_t i = 0; i < entries; i++) {
+                uint32_t c = base_cl + i;
+                if (c < 2u) continue;
+                if (c >= end) break;
+                uint32_t raw;
+                memcpy(&raw, fat_buf + (size_t)i * 4u, 4);
+                if ((raw & FAT32_MASK) == 0) {
+                    free_cnt++;
+                    if (hint == 0) hint = c;
+                }
+            }
+            sec += nsec;
         }
-        if (val == 0) {
-            free_cnt++;
-            if (hint == 0) hint = c;
+        kfree(fat_buf);
+    } else {
+        for (uint32_t c = 2u; c < end; c++) {
+            uint32_t val = 0;
+            if (!fat_get_entry(&g_fs, c, &val)) {
+                return NULL;
+            }
+            if (val == 0) {
+                free_cnt++;
+                if (hint == 0) hint = c;
+            }
         }
     }
     g_fs.free_count = free_cnt;

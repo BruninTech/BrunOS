@@ -7,6 +7,7 @@
 #include "brunos/fs.h"
 #include "brunos/gui.h"
 #include "brunos/sysinfo.h"
+#include "brunos/time.h"
 
 #define SYS_EXIT      0
 #define SYS_WRITE     1
@@ -42,6 +43,7 @@
 #define SYS_AUDIO_WRITE   31
 #define SYS_AUDIO_CTL     32
 #define SYS_AUDIO_CLOSE   33
+#define SYS_TIME_CTL      34
 
 #define BRUNOS_ENOENT       2
 #define BRUNOS_ENOEXEC      8
@@ -233,6 +235,10 @@ static inline int64_t sys_audio_ctl(int handle, uint32_t cmd, uint64_t arg) {
 
 static inline int64_t sys_audio_close(int handle) {
     return syscall1(SYS_AUDIO_CLOSE, (uint64_t)(int64_t)handle);
+}
+
+static inline int64_t sys_time_ctl(uint32_t op, struct brunos_time_info *info) {
+    return syscall2(SYS_TIME_CTL, (uint64_t)op, (uint64_t)(uintptr_t)info);
 }
 
 #endif
