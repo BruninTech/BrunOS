@@ -32,7 +32,7 @@
 #define ATA_CMD_CACHE_FLUSH_E 0xEAu
 #define ATA_CMD_IDENTIFY      0xECu
 
-#define ATA_MAX_POLL      1000000u
+#define ATA_MAX_POLL      250000u
 #define ATA_MAX_BURST     128u
 
 struct ata_channel {
@@ -46,13 +46,10 @@ static const struct ata_channel g_channels[2] = {
 };
 
 static spinlock_t g_ata_lock = SPINLOCK_INIT;
-static bool g_present = false;
-static bool g_lba48 = false;
-static uint16_t g_io_base = 0;
-static uint16_t g_ctrl_base = 0;
-static uint8_t g_slave = 0;
-static uint64_t g_sectors = 0;
-static char g_model[44];
+static struct ata_drive_info g_drives[ATA_MAX_DRIVES];
+static int  g_drive_count   = 0;
+static int  g_active_drive  = -1;
+static bool g_write_enabled = false;
 
 static void ata_delay_400ns(uint16_t ctrl) {
     (void)inb(ctrl);
@@ -63,8 +60,15 @@ static void ata_delay_400ns(uint16_t ctrl) {
 
 static bool ata_wait_bsy_clear(uint16_t base) {
     for (uint32_t i = 0; i < ATA_MAX_POLL; i++) {
-        if ((inb((uint16_t)(base + ATA_REG_STATUS)) & ATA_SR_BSY) == 0) {
+        uint8_t st = inb((uint16_t)(base + ATA_REG_STATUS));
+        if (st == 0xFFu) {
+            return false; /* Floating bus — no device responding */
+        }
+        if ((st & ATA_SR_BSY) == 0) {
             return true;
+        }
+        if ((i & 0x3FFu) == 0) {
+            io_wait();
         }
     }
     return false;
@@ -73,16 +77,30 @@ static bool ata_wait_bsy_clear(uint16_t base) {
 static bool ata_wait_drq(uint16_t base) {
     for (uint32_t i = 0; i < ATA_MAX_POLL; i++) {
         uint8_t st = inb((uint16_t)(base + ATA_REG_STATUS));
-        if (st & ATA_SR_BSY) continue;
-        if (st & (ATA_SR_ERR | ATA_SR_DF)) return false;
-        if (st & ATA_SR_DRQ) return true;
+        if (st == 0xFFu) {
+            return false;
+        }
+        if (st & ATA_SR_BSY) {
+            if ((i & 0x3FFu) == 0) io_wait();
+            continue;
+        }
+        if (st & (ATA_SR_ERR | ATA_SR_DF)) {
+            return false;
+        }
+        if (st & ATA_SR_DRQ) {
+            return true;
+        }
     }
     return false;
 }
 
-static bool ata_probe_slot(uint16_t base, uint16_t ctrl, uint8_t slave) {
+static bool ata_probe_slot(uint8_t ch, uint8_t slave, struct ata_drive_info *out) {
+    uint16_t base = g_channels[ch].base;
+    uint16_t ctrl = g_channels[ch].ctrl;
+
     /* Disable ATA IRQs on this channel (nIEN = 1) so PIO polling stays silent. */
     outb(ctrl, 0x02u);
+    io_wait();
 
     uint8_t floating = inb((uint16_t)(base + ATA_REG_STATUS));
     if (floating == 0xFFu) {
@@ -91,6 +109,12 @@ static bool ata_probe_slot(uint16_t base, uint16_t ctrl, uint8_t slave) {
 
     outb((uint16_t)(base + ATA_REG_HDDEVSEL), (uint8_t)(0xA0u | (slave << 4)));
     ata_delay_400ns(ctrl);
+
+    /* Recheck floating status after drive select */
+    floating = inb((uint16_t)(base + ATA_REG_STATUS));
+    if (floating == 0xFFu || floating == 0x00u) {
+        return false;
+    }
 
     outb((uint16_t)(base + ATA_REG_SECCOUNT), 0);
     outb((uint16_t)(base + ATA_REG_LBA0), 0);
@@ -105,6 +129,8 @@ static bool ata_probe_slot(uint16_t base, uint16_t ctrl, uint8_t slave) {
     }
 
     if (!ata_wait_bsy_clear(base)) {
+        kprintf("[WARN] ATA ch=%u/%u IDENTIFY BSY timeout; skipping\n",
+                (unsigned)ch, (unsigned)slave);
         return false;
     }
 
@@ -119,21 +145,23 @@ static bool ata_probe_slot(uint16_t base, uint16_t ctrl, uint8_t slave) {
     }
 
     if (!ata_wait_drq(base)) {
+        kprintf("[WARN] ATA ch=%u/%u IDENTIFY DRQ timeout; skipping\n",
+                (unsigned)ch, (unsigned)slave);
         return false;
     }
 
     uint16_t id[256];
     insw((uint16_t)(base + ATA_REG_DATA), id, 256);
 
-    /* Words 27..46 contain the ASCII model string (byte-swapped per word). */
+    memset(out, 0, sizeof(*out));
     for (int i = 0; i < 20; i++) {
         uint16_t w = id[27 + i];
-        g_model[i * 2]     = (char)(w >> 8);
-        g_model[i * 2 + 1] = (char)(w & 0xFFu);
+        out->model[i * 2]     = (char)(w >> 8);
+        out->model[i * 2 + 1] = (char)(w & 0xFFu);
     }
-    g_model[40] = '\0';
-    for (int i = 39; i >= 0 && g_model[i] == ' '; i--) {
-        g_model[i] = '\0';
+    out->model[40] = '\0';
+    for (int i = 39; i >= 0 && out->model[i] == ' '; i--) {
+        out->model[i] = '\0';
     }
 
     uint64_t lba28 = (uint64_t)id[60] | ((uint64_t)id[61] << 16);
@@ -151,90 +179,143 @@ static bool ata_probe_slot(uint16_t base, uint16_t ctrl, uint8_t slave) {
         return false;
     }
 
-    g_present = true;
-    g_lba48 = (has_lba48 && lba48 >= 0x10000000ULL);
-    g_io_base = base;
-    g_ctrl_base = ctrl;
-    g_slave = slave;
-    g_sectors = total;
+    out->present   = true;
+    out->lba48     = (has_lba48 && lba48 >= 0x10000000ULL);
+    out->channel   = ch;
+    out->slave     = slave;
+    out->io_base   = base;
+    out->ctrl_base = ctrl;
+    out->sectors   = total;
+    out->mounted_rw = false;
+    out->label[0]  = '\0';
     return true;
 }
 
 void ata_init(void) {
-    g_present = false;
-    g_lba48 = false;
-    g_sectors = 0;
-    g_model[0] = '\0';
+    memset(g_drives, 0, sizeof(g_drives));
+    g_drive_count = 0;
+    g_active_drive = -1;
+    g_write_enabled = false;
 
-    for (int ch = 0; ch < 2; ch++) {
+    for (uint8_t ch = 0; ch < 2; ch++) {
         for (uint8_t slave = 0; slave < 2; slave++) {
-            if (ata_probe_slot(g_channels[ch].base, g_channels[ch].ctrl, slave)) {
-                kprintf("[OK] ATA disk: %s (%lu sectors, %lu MiB, ch=%d/%u%s)\n",
-                        g_model[0] ? g_model : "ATA-HDD",
-                        g_sectors,
-                        (g_sectors * ATA_SECTOR_SIZE) / (1024ULL * 1024ULL),
-                        ch, (unsigned)slave,
-                        g_lba48 ? ", LBA48" : ", LBA28");
-                return;
+            if (g_drive_count >= ATA_MAX_DRIVES) break;
+            struct ata_drive_info d;
+            if (ata_probe_slot(ch, slave, &d)) {
+                g_drives[g_drive_count] = d;
+                kprintf("[OK] ATA drive %d: %s (%lu sectors, %lu MiB, ch=%u/%u%s)\n",
+                        g_drive_count,
+                        d.model[0] ? d.model : "ATA-HDD",
+                        d.sectors,
+                        (d.sectors * ATA_SECTOR_SIZE) / (1024ULL * 1024ULL),
+                        (unsigned)ch, (unsigned)slave,
+                        d.lba48 ? ", LBA48" : ", LBA28");
+                g_drive_count++;
             }
         }
     }
-    kprintf("[INFO] No ATA HDD detected\n");
+    if (g_drive_count == 0) {
+        kprintf("[INFO] No ATA HDD detected\n");
+    }
 }
 
 bool ata_present(void) {
-    return g_present;
+    return g_active_drive >= 0 && g_active_drive < g_drive_count;
+}
+
+int ata_drive_count(void) {
+    return g_drive_count;
+}
+
+bool ata_get_drive(int idx, struct ata_drive_info *out) {
+    if (idx < 0 || idx >= g_drive_count || out == NULL) {
+        return false;
+    }
+    *out = g_drives[idx];
+    return true;
+}
+
+void ata_set_drive_label(int idx, const char *label, bool mounted_rw) {
+    if (idx < 0 || idx >= g_drive_count) return;
+    if (label != NULL) {
+        strncpy(g_drives[idx].label, label, sizeof(g_drives[idx].label) - 1);
+        g_drives[idx].label[sizeof(g_drives[idx].label) - 1] = '\0';
+    } else {
+        g_drives[idx].label[0] = '\0';
+    }
+    g_drives[idx].mounted_rw = mounted_rw;
+}
+
+bool ata_select_rw_drive(int idx) {
+    if (idx < 0 || idx >= g_drive_count || !g_drives[idx].present) {
+        return false;
+    }
+    uint64_t irq = spin_lock_irqsave(&g_ata_lock);
+    g_active_drive = idx;
+    g_write_enabled = true;
+    g_drives[idx].mounted_rw = true;
+    spin_unlock_irqrestore(&g_ata_lock, irq);
+    return true;
+}
+
+int ata_active_rw_drive(void) {
+    return g_active_drive;
+}
+
+bool ata_writes_enabled(void) {
+    return g_write_enabled;
 }
 
 uint64_t ata_sector_count(void) {
-    return g_sectors;
+    return ata_present() ? g_drives[g_active_drive].sectors : 0;
 }
 
 const char *ata_model(void) {
-    return g_model;
+    return ata_present() ? g_drives[g_active_drive].model : "";
 }
 
-static void ata_issue_cmd_locked(uint64_t lba, uint32_t count, bool write) {
-    outb(g_ctrl_base, 0x02u); /* keep nIEN=1 */
+static void ata_issue_cmd_locked(const struct ata_drive_info *d, uint64_t lba, uint32_t count, bool write) {
+    outb(d->ctrl_base, 0x02u); /* keep nIEN=1 */
 
-    if (g_lba48 || lba >= 0x0FFFFFFFULL) {
-        uint8_t sel = (uint8_t)(0x40u | (g_slave << 4));
-        outb((uint16_t)(g_io_base + ATA_REG_HDDEVSEL), sel);
-        ata_delay_400ns(g_ctrl_base);
+    if (d->lba48 || lba >= 0x0FFFFFFFULL) {
+        uint8_t sel = (uint8_t)(0x40u | (d->slave << 4));
+        outb((uint16_t)(d->io_base + ATA_REG_HDDEVSEL), sel);
+        ata_delay_400ns(d->ctrl_base);
 
-        outb((uint16_t)(g_io_base + ATA_REG_SECCOUNT), (uint8_t)((count >> 8) & 0xFFu));
-        outb((uint16_t)(g_io_base + ATA_REG_LBA0),     (uint8_t)((lba >> 24) & 0xFFu));
-        outb((uint16_t)(g_io_base + ATA_REG_LBA1),     (uint8_t)((lba >> 32) & 0xFFu));
-        outb((uint16_t)(g_io_base + ATA_REG_LBA2),     (uint8_t)((lba >> 40) & 0xFFu));
+        outb((uint16_t)(d->io_base + ATA_REG_SECCOUNT), (uint8_t)((count >> 8) & 0xFFu));
+        outb((uint16_t)(d->io_base + ATA_REG_LBA0),     (uint8_t)((lba >> 24) & 0xFFu));
+        outb((uint16_t)(d->io_base + ATA_REG_LBA1),     (uint8_t)((lba >> 32) & 0xFFu));
+        outb((uint16_t)(d->io_base + ATA_REG_LBA2),     (uint8_t)((lba >> 40) & 0xFFu));
 
-        outb((uint16_t)(g_io_base + ATA_REG_SECCOUNT), (uint8_t)(count & 0xFFu));
-        outb((uint16_t)(g_io_base + ATA_REG_LBA0),     (uint8_t)(lba & 0xFFu));
-        outb((uint16_t)(g_io_base + ATA_REG_LBA1),     (uint8_t)((lba >> 8) & 0xFFu));
-        outb((uint16_t)(g_io_base + ATA_REG_LBA2),     (uint8_t)((lba >> 16) & 0xFFu));
+        outb((uint16_t)(d->io_base + ATA_REG_SECCOUNT), (uint8_t)(count & 0xFFu));
+        outb((uint16_t)(d->io_base + ATA_REG_LBA0),     (uint8_t)(lba & 0xFFu));
+        outb((uint16_t)(d->io_base + ATA_REG_LBA1),     (uint8_t)((lba >> 8) & 0xFFu));
+        outb((uint16_t)(d->io_base + ATA_REG_LBA2),     (uint8_t)((lba >> 16) & 0xFFu));
 
-        outb((uint16_t)(g_io_base + ATA_REG_COMMAND),
+        outb((uint16_t)(d->io_base + ATA_REG_COMMAND),
              write ? ATA_CMD_WRITE_PIO_EXT : ATA_CMD_READ_PIO_EXT);
     } else {
-        uint8_t sel = (uint8_t)(0xE0u | (g_slave << 4) | ((lba >> 24) & 0x0Fu));
-        outb((uint16_t)(g_io_base + ATA_REG_HDDEVSEL), sel);
-        ata_delay_400ns(g_ctrl_base);
+        uint8_t sel = (uint8_t)(0xE0u | (d->slave << 4) | ((lba >> 24) & 0x0Fu));
+        outb((uint16_t)(d->io_base + ATA_REG_HDDEVSEL), sel);
+        ata_delay_400ns(d->ctrl_base);
 
-        outb((uint16_t)(g_io_base + ATA_REG_SECCOUNT), (uint8_t)(count & 0xFFu));
-        outb((uint16_t)(g_io_base + ATA_REG_LBA0),     (uint8_t)(lba & 0xFFu));
-        outb((uint16_t)(g_io_base + ATA_REG_LBA1),     (uint8_t)((lba >> 8) & 0xFFu));
-        outb((uint16_t)(g_io_base + ATA_REG_LBA2),     (uint8_t)((lba >> 16) & 0xFFu));
+        outb((uint16_t)(d->io_base + ATA_REG_SECCOUNT), (uint8_t)(count & 0xFFu));
+        outb((uint16_t)(d->io_base + ATA_REG_LBA0),     (uint8_t)(lba & 0xFFu));
+        outb((uint16_t)(d->io_base + ATA_REG_LBA1),     (uint8_t)((lba >> 8) & 0xFFu));
+        outb((uint16_t)(d->io_base + ATA_REG_LBA2),     (uint8_t)((lba >> 16) & 0xFFu));
 
-        outb((uint16_t)(g_io_base + ATA_REG_COMMAND),
+        outb((uint16_t)(d->io_base + ATA_REG_COMMAND),
              write ? ATA_CMD_WRITE_PIO : ATA_CMD_READ_PIO);
     }
-    ata_delay_400ns(g_ctrl_base);
+    ata_delay_400ns(d->ctrl_base);
 }
 
-bool ata_read_sectors(uint64_t lba, uint32_t count, void *buf) {
-    if (!g_present || buf == NULL || count == 0) {
+bool ata_read_drive(int idx, uint64_t lba, uint32_t count, void *buf) {
+    if (idx < 0 || idx >= g_drive_count || buf == NULL || count == 0) {
         return false;
     }
-    if (lba >= g_sectors || count > g_sectors - lba) {
+    const struct ata_drive_info *d = &g_drives[idx];
+    if (!d->present || lba >= d->sectors || count > d->sectors - lba) {
         return false;
     }
 
@@ -245,17 +326,17 @@ bool ata_read_sectors(uint64_t lba, uint32_t count, void *buf) {
     uint64_t irq = spin_lock_irqsave(&g_ata_lock);
     while (rem > 0) {
         uint32_t burst = (rem > ATA_MAX_BURST) ? ATA_MAX_BURST : rem;
-        if (!ata_wait_bsy_clear(g_io_base)) {
+        if (!ata_wait_bsy_clear(d->io_base)) {
             spin_unlock_irqrestore(&g_ata_lock, irq);
             return false;
         }
-        ata_issue_cmd_locked(cur, burst, false);
+        ata_issue_cmd_locked(d, cur, burst, false);
         for (uint32_t i = 0; i < burst; i++) {
-            if (!ata_wait_drq(g_io_base)) {
+            if (!ata_wait_drq(d->io_base)) {
                 spin_unlock_irqrestore(&g_ata_lock, irq);
                 return false;
             }
-            insw((uint16_t)(g_io_base + ATA_REG_DATA), dst, 256);
+            insw((uint16_t)(d->io_base + ATA_REG_DATA), dst, 256);
             dst += ATA_SECTOR_SIZE;
         }
         cur += burst;
@@ -265,11 +346,20 @@ bool ata_read_sectors(uint64_t lba, uint32_t count, void *buf) {
     return true;
 }
 
-bool ata_write_sectors_noflush(uint64_t lba, uint32_t count, const void *buf) {
-    if (!g_present || buf == NULL || count == 0) {
+bool ata_read_sectors(uint64_t lba, uint32_t count, void *buf) {
+    if (!ata_present()) {
         return false;
     }
-    if (lba >= g_sectors || count > g_sectors - lba) {
+    return ata_read_drive(g_active_drive, lba, count, buf);
+}
+
+bool ata_write_sectors_noflush(uint64_t lba, uint32_t count, const void *buf) {
+    /* HARD SAFETY LOCK: never write unless a BRUNOS64 volume was explicitly selected! */
+    if (!g_write_enabled || !ata_present() || buf == NULL || count == 0) {
+        return false;
+    }
+    const struct ata_drive_info *d = &g_drives[g_active_drive];
+    if (!d->mounted_rw || lba >= d->sectors || count > d->sectors - lba) {
         return false;
     }
 
@@ -280,17 +370,17 @@ bool ata_write_sectors_noflush(uint64_t lba, uint32_t count, const void *buf) {
     uint64_t irq = spin_lock_irqsave(&g_ata_lock);
     while (rem > 0) {
         uint32_t burst = (rem > ATA_MAX_BURST) ? ATA_MAX_BURST : rem;
-        if (!ata_wait_bsy_clear(g_io_base)) {
+        if (!ata_wait_bsy_clear(d->io_base)) {
             spin_unlock_irqrestore(&g_ata_lock, irq);
             return false;
         }
-        ata_issue_cmd_locked(cur, burst, true);
+        ata_issue_cmd_locked(d, cur, burst, true);
         for (uint32_t i = 0; i < burst; i++) {
-            if (!ata_wait_drq(g_io_base)) {
+            if (!ata_wait_drq(d->io_base)) {
                 spin_unlock_irqrestore(&g_ata_lock, irq);
                 return false;
             }
-            outsw((uint16_t)(g_io_base + ATA_REG_DATA), src, 256);
+            outsw((uint16_t)(d->io_base + ATA_REG_DATA), src, 256);
             src += ATA_SECTOR_SIZE;
         }
         cur += burst;
@@ -301,18 +391,22 @@ bool ata_write_sectors_noflush(uint64_t lba, uint32_t count, const void *buf) {
 }
 
 bool ata_flush(void) {
-    if (!g_present) {
+    if (!g_write_enabled || !ata_present()) {
+        return false;
+    }
+    const struct ata_drive_info *d = &g_drives[g_active_drive];
+    if (!d->mounted_rw) {
         return false;
     }
     uint64_t irq = spin_lock_irqsave(&g_ata_lock);
-    if (!ata_wait_bsy_clear(g_io_base)) {
+    if (!ata_wait_bsy_clear(d->io_base)) {
         spin_unlock_irqrestore(&g_ata_lock, irq);
         return false;
     }
-    outb((uint16_t)(g_io_base + ATA_REG_COMMAND),
-         g_lba48 ? ATA_CMD_CACHE_FLUSH_E : ATA_CMD_CACHE_FLUSH);
-    ata_delay_400ns(g_ctrl_base);
-    bool ok = ata_wait_bsy_clear(g_io_base);
+    outb((uint16_t)(d->io_base + ATA_REG_COMMAND),
+         d->lba48 ? ATA_CMD_CACHE_FLUSH_E : ATA_CMD_CACHE_FLUSH);
+    ata_delay_400ns(d->ctrl_base);
+    bool ok = ata_wait_bsy_clear(d->io_base);
     spin_unlock_irqrestore(&g_ata_lock, irq);
     return ok;
 }

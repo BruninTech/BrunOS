@@ -44,7 +44,7 @@ USER_CRT0_OBJ := build/obj/user/libc/crt0.asm.o
 USER_TEST_NAMES := hello float_a float_b crash_div0 crash_kmem bad_syscall argv_echo fd_leak_crash fs_test gui_crash gui_hung stdin_echo audio_mix_test
 USER_TEST_ELFS := $(patsubst %,build/user/tests/%.elf,$(USER_TEST_NAMES))
 
-USER_APP_NAMES := brunsh spin gui_demo gui_paint terminal filemgr editor about doom_launcher timeset
+USER_APP_NAMES := brunsh spin gui_demo gui_paint terminal filemgr editor about doom_launcher timeset hwinfo
 USER_APP_ELFS := $(patsubst %,build/user/apps/%.elf,$(USER_APP_NAMES))
 
 DOOM_SRC_NAMES := dummy am_map doomdef doomstat dstrings d_event d_items d_iwad d_loop d_main \
@@ -95,7 +95,10 @@ DOOM_CFLAGS := --target=x86_64-elf -std=gnu11 -g -O2 \
 
 INITRD_STATIC_FILES := $(shell find initrd -type f | sort)
 
-.PHONY: all run debug test clean add-music grow-disk
+USB_IMG := build/brunos64-usb.img
+USB_ROOT := build/usb_root
+
+.PHONY: all run debug test clean add-music grow-disk usb
 
 all: $(ISO)
 
@@ -266,6 +269,48 @@ debug: $(ISO)
 		-drive file=$(DISK_IMG),format=raw,if=ide,index=0,media=disk \
 		$(QEMU_AUDIO) -boot d -serial stdio -d int,cpu_reset -no-reboot -no-shutdown -s -S
 
+usb: $(KERNEL_ELF) $(INITRD_TAR) boot/limine-usb.conf $(LIMINE_TOOL)
+	rm -rf $(USB_ROOT)
+	mkdir -p $(USB_ROOT)/boot/limine
+	cp $(KERNEL_ELF) $(USB_ROOT)/boot/brunos64.elf
+	cp $(INITRD_TAR) $(USB_ROOT)/boot/initrd.tar
+	@if [ -f "$(DOOM_WAD)" ]; then \
+		cp "$(DOOM_WAD)" $(USB_ROOT)/DOOM.WAD; \
+		cp boot/limine-usb.conf $(USB_ROOT)/boot/limine/limine.conf; \
+	else \
+		echo "NOTE: DOOM.WAD not found; building USB image without DOOM.WAD."; \
+		grep -v 'DOOM\.WAD' boot/limine-usb.conf > $(USB_ROOT)/boot/limine/limine.conf; \
+	fi
+	cp $(LIMINE_DIR)/limine-bios.sys $(USB_ROOT)/boot/limine/limine-bios.sys
+	cp $(LIMINE_DIR)/limine-bios-cd.bin $(USB_ROOT)/boot/limine/limine-bios-cd.bin
+	@BAD=$$(find $(USB_ROOT) -type f \( -iname 'wall.png' -o -iname '*.mp3' -o -iname '*.wav' -o -iname '*.ogg' -o -iname '*.flac' -o -iname '*.m4a' -o -iname '*.aac' -o -iname '*.opus' -o -iname '*.wma' -o -iname '*.mid' -o -iname '*.midi' \)); \
+	if [ -n "$$BAD" ]; then \
+		echo "ERROR: Forbidden personal media found in $(USB_ROOT): $$BAD" >&2; exit 1; \
+	fi
+	xorriso -as mkisofs -R -r -J \
+		-b boot/limine/limine-bios-cd.bin \
+		-no-emul-boot -boot-load-size 4 -boot-info-table \
+		--protective-msdos-label \
+		$(USB_ROOT) -o $(USB_IMG)
+	$(LIMINE_TOOL) bios-install $(USB_IMG)
+	@python3 -c 'import sys; p=sys.argv[1]; f=open(p,"r+b"); mbr=bytearray(f.read(512)); assert mbr[510:512]==b"\x55\xaa", "Missing MBR 0x55AA signature!"; mbr[446]=0x80 if mbr[446]==0x00 else mbr[446]; f.seek(0); f.write(mbr); f.close(); print(f"[OK] Verified MBR boot signature (0x55AA) and active flag (0x{mbr[446]:02x}) on {p}")' $(USB_IMG)
+	@echo ""
+	@echo "====================================================================="
+	@echo "  BrunOS 64 USB image ready: $(USB_IMG)"
+	@echo "  (wall.png and music files are NOT included.)"
+	@echo ""
+	@echo "  To write it to a Legacy BIOS USB flash drive (BE VERY CAREFUL):"
+	@echo "    1. Plug in your USB stick and find its device name (e.g. /dev/sdb):"
+	@echo "         lsblk -o NAME,SIZE,TRAN,MODEL,MOUNTPOINTS"
+	@echo "    2. Unmount any auto-mounted partitions on that stick:"
+	@echo "         sudo umount /dev/sdX*"
+	@echo "    3. Write the image (REPLACES EVERYTHING on /dev/sdX!):"
+	@echo "         sudo dd if=$(USB_IMG) of=/dev/sdX bs=4M status=progress conv=fsync && sync"
+	@echo "    4. Reboot, enter BIOS/Boot Menu, and boot the USB in Legacy/CSM mode."
+	@echo "       Try 'Safe Mode' if a PC hangs on disk or audio, or 'Hardware Info'"
+	@echo "       to photograph your CPU, RAM, and PCI device IDs."
+	@echo "====================================================================="
+
 test: $(ISO) $(SHELL_ISO) $(TEST_ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ISO=$(TEST_ISO) ./scripts/test_qemu.sh
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_brunsh.sh $(SHELL_ISO)
@@ -277,6 +322,7 @@ test: $(ISO) $(SHELL_ISO) $(TEST_ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_wallpaper.sh $(ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_audio.sh $(ISO) $(SHELL_ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_fixes.sh $(ISO) $(SHELL_ISO)
+	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_usb_compat.sh $(ISO)
 
 clean:
 	rm -rf build serial.log /tmp/brunos-mon.sock

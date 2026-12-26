@@ -25,6 +25,9 @@ struct vfs_mount {
 static spinlock_t g_vfs_lock = SPINLOCK_INIT;
 static struct vfs_mount g_mounts[VFS_MAX_MOUNTS];
 static uint64_t g_open_files = 0;
+static bool g_disk_mounted = false;
+static int g_skipped_drives = 0;
+static char g_disk_status[96] = "RAM only";
 
 static int str_ends_with(const char *s, const char *suffix) {
     if (!s || !suffix) return 0;
@@ -305,9 +308,12 @@ struct vfs_file *vfs_get_file(struct vfs_file **fds, int fd) {
     return f;
 }
 
-void vfs_init(const struct limine_module_response *mods) {
+void vfs_init(const struct limine_module_response *mods, bool disable_disk) {
     memset(g_mounts, 0, sizeof(g_mounts));
     g_open_files = 0;
+    g_disk_mounted = false;
+    g_skipped_drives = 0;
+    strcpy(g_disk_status, "RAM only");
 
     if (mods == NULL || mods->module_count == 0) {
         kernel_panic("vfs_init: no Limine modules loaded");
@@ -319,8 +325,13 @@ void vfs_init(const struct limine_module_response *mods) {
     }
 
     const struct limine_file *wad_mod = find_module(mods, "/DOOM.WAD");
-    if (wad_mod == NULL) {
-        kernel_panic("vfs_init: missing /DOOM.WAD Limine module");
+    void *wad_addr = NULL;
+    size_t wad_size = 0;
+    if (wad_mod != NULL) {
+        wad_addr = wad_mod->address;
+        wad_size = (size_t)wad_mod->size;
+    } else {
+        kprintf("[WARN] /DOOM.WAD module not present; DOOM will be unavailable\n");
     }
 
     void *ramfs_data = ramfs_create();
@@ -339,7 +350,7 @@ void vfs_init(const struct limine_module_response *mods) {
     }
 
     void *initrd_data = initrd_create(initrd_mod->address, (size_t)initrd_mod->size,
-                                      wad_mod->address, (size_t)wad_mod->size);
+                                      wad_addr, wad_size);
     if (initrd_data == NULL) {
         kernel_panic("vfs_init: failed to parse initrd.tar");
     }
@@ -349,26 +360,57 @@ void vfs_init(const struct limine_module_response *mods) {
     }
 
     kprintf("[OK] VFS ready: / (RAMFS rw), /initrd (initrd %lu B + DOOM.WAD %lu B ro)\n",
-            (uint64_t)initrd_mod->size, (uint64_t)wad_mod->size);
+            (uint64_t)initrd_mod->size, (uint64_t)wad_size);
+
+    if (disable_disk) {
+        strcpy(g_disk_status, "RAM only (disk disabled / safe mode)");
+        kprintf("[INFO] Disk probing disabled (nodisk/safe mode); using RAM only\n");
+        return;
+    }
 
     ata_init();
-    if (ata_present()) {
+    int total_drives = ata_drive_count();
+    if (total_drives > 0) {
         void *fat_data = fat32_mount();
         if (fat_data != NULL) {
             if (ramfs_ops()->mkdir(ramfs_data, "/disk") == 0 &&
                 vfs_mount_register_locked("/disk", fat32_ops(), fat_data)) {
-                kprintf("[OK] Disk mounted at /disk (FAT32 LFN, %lu MiB total, %lu MiB free)\n",
+                g_disk_mounted = true;
+                g_skipped_drives = (total_drives > 1) ? (total_drives - 1) : 0;
+                ksnprintf(g_disk_status, sizeof(g_disk_status),
+                          "/disk (FAT32 BRUNOS64, %lu MiB free)",
+                          fat32_free_bytes(fat_data) / (1024ULL * 1024ULL));
+                kprintf("[OK] Disk mounted at /disk (FAT32 LFN BRUNOS64, %lu MiB total, %lu MiB free)\n",
                         fat32_total_bytes(fat_data) / (1024ULL * 1024ULL),
                         fat32_free_bytes(fat_data) / (1024ULL * 1024ULL));
             } else {
+                g_skipped_drives = total_drives;
+                strcpy(g_disk_status, "RAM only (failed to mount /disk)");
                 kprintf("[WARN] Failed to mount FAT32 disk at /disk\n");
             }
         } else {
-            kprintf("[WARN] ATA disk present but no valid FAT32 volume found\n");
+            g_skipped_drives = total_drives;
+            ksnprintf(g_disk_status, sizeof(g_disk_status),
+                      "RAM only (no BRUNOS64 disk; %d untouched)", total_drives);
+            kprintf("[SAFE] No BRUNOS64 volume found; %d ATA drive(s) left untouched. Using RAM only.\n",
+                    total_drives);
         }
     } else {
-        kprintf("[INFO] No ATA disk found; /disk not mounted\n");
+        strcpy(g_disk_status, "RAM only (no ATA disk found)");
+        kprintf("[INFO] No ATA disk found; /disk not mounted (using RAM only)\n");
     }
+}
+
+bool vfs_disk_mounted(void) {
+    return g_disk_mounted;
+}
+
+int vfs_skipped_drive_count(void) {
+    return g_skipped_drives;
+}
+
+const char *vfs_disk_status(void) {
+    return g_disk_status;
 }
 
 int64_t vfs_open(struct vfs_file **fds, const char *path, uint32_t flags) {

@@ -10,6 +10,9 @@ static uint8_t *g_bitmap = NULL;
 static uint64_t g_bitmap_bytes = 0;
 static uint64_t g_total_pages = 0;
 static uint64_t g_usable_pages = 0;
+static uint64_t g_above_4g_pages = 0;
+static uint64_t g_highest_phys = 0;
+static uint64_t g_memmap_entries = 0;
 static uint64_t g_free_pages = 0;
 static uint64_t g_next_hint = 1;
 static uint64_t g_hhdm_offset = 0;
@@ -40,17 +43,22 @@ void pmm_init(const struct limine_memmap_response *memmap, uint64_t hhdm_offset)
     }
 
     g_hhdm_offset = hhdm_offset;
+    g_memmap_entries = memmap->entry_count;
 
     uint64_t highest_usable = 0;
     for (uint64_t i = 0; i < memmap->entry_count; i++) {
         const struct limine_memmap_entry *e = memmap->entries[i];
-        if (e->type == LIMINE_MEMMAP_USABLE) {
+        if (e->type == LIMINE_MEMMAP_USABLE && e->length > 0) {
             uint64_t end = e->base + e->length;
+            if (end < e->base) {
+                end = UINT64_MAX - PAGE_SIZE + 1ULL;
+            }
             if (end > highest_usable) {
                 highest_usable = end;
             }
         }
     }
+    g_highest_phys = highest_usable;
 
     if (highest_usable <= PAGE_SIZE) {
         kernel_panic("PMM init failed: no usable RAM detected");
@@ -86,16 +94,19 @@ void pmm_init(const struct limine_memmap_response *memmap, uint64_t hhdm_offset)
     memset(g_bitmap, 0xFF, (size_t)g_bitmap_bytes);
 
     g_usable_pages = 0;
+    g_above_4g_pages = 0;
     g_free_pages = 0;
 
     /* Only mark strictly USABLE pages (>= PAGE_SIZE) as free. */
     for (uint64_t i = 0; i < memmap->entry_count; i++) {
         const struct limine_memmap_entry *e = memmap->entries[i];
-        if (e->type != LIMINE_MEMMAP_USABLE) {
+        if (e->type != LIMINE_MEMMAP_USABLE || e->length == 0) {
             continue;
         }
+        uint64_t end_raw = e->base + e->length;
+        if (end_raw < e->base) end_raw = UINT64_MAX - PAGE_SIZE + 1ULL;
         uint64_t start = align_up(e->base, PAGE_SIZE);
-        uint64_t end = align_down(e->base + e->length, PAGE_SIZE);
+        uint64_t end = align_down(end_raw, PAGE_SIZE);
         if (start < PAGE_SIZE) {
             start = PAGE_SIZE;
         }
@@ -112,6 +123,9 @@ void pmm_init(const struct limine_memmap_response *memmap, uint64_t hhdm_offset)
                 bitmap_clear(p);
                 g_usable_pages++;
                 g_free_pages++;
+                if (p >= (0x100000000ULL / PAGE_SIZE)) {
+                    g_above_4g_pages++;
+                }
             }
         }
     }
@@ -163,6 +177,42 @@ uint64_t pmm_alloc_page(void) {
 
 uint64_t pmm_alloc_page_zeroed(void) {
     uint64_t phys = pmm_alloc_page();
+    if (phys == 0) {
+        return 0;
+    }
+    memset((void *)(g_hhdm_offset + phys), 0, PAGE_SIZE);
+    return phys;
+}
+
+uint64_t pmm_alloc_page_low32(void) {
+    uint64_t flags = spin_lock_irqsave(&g_pmm_lock);
+    uint64_t result = 0;
+    uint64_t limit = 0x100000000ULL / PAGE_SIZE;
+    if (limit > g_total_pages) limit = g_total_pages;
+
+    if (g_free_pages > 0) {
+        uint64_t p = 1;
+        while (p < limit) {
+            if ((p & 7ULL) == 0 && (p + 8ULL) <= limit && g_bitmap[p >> 3] == 0xFF) {
+                p += 8ULL;
+                continue;
+            }
+            if (!bitmap_test(p)) {
+                bitmap_set(p);
+                g_free_pages--;
+                result = p * PAGE_SIZE;
+                break;
+            }
+            p++;
+        }
+    }
+
+    spin_unlock_irqrestore(&g_pmm_lock, flags);
+    return result;
+}
+
+uint64_t pmm_alloc_page_low32_zeroed(void) {
+    uint64_t phys = pmm_alloc_page_low32();
     if (phys == 0) {
         return 0;
     }
@@ -243,6 +293,9 @@ void pmm_free_pages(uint64_t phys, size_t count) {
 }
 
 uint64_t pmm_total_usable_pages(void) { return g_usable_pages; }
+uint64_t pmm_above_4g_pages(void)     { return g_above_4g_pages; }
+uint64_t pmm_highest_phys(void)       { return g_highest_phys; }
+uint64_t pmm_memmap_entries(void)     { return g_memmap_entries; }
 uint64_t pmm_free_page_count(void) {
     uint64_t flags = spin_lock_irqsave(&g_pmm_lock);
     uint64_t v = g_free_pages;

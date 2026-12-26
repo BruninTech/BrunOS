@@ -5,6 +5,10 @@
 #define PCI_CONFIG_ADDR 0x0CF8u
 #define PCI_CONFIG_DATA 0x0CFCu
 
+static struct pci_device g_pci_devs[PCI_MAX_DEVICES];
+static int g_pci_count = 0;
+static bool g_pci_scanned = false;
+
 static uint32_t pci_addr(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset) {
     return (1u << 31) |
            ((uint32_t)bus << 16) |
@@ -41,38 +45,64 @@ uint8_t pci_read8(uint8_t bus, uint8_t slot, uint8_t func, uint8_t offset) {
     return (uint8_t)((v >> ((offset & 3u) * 8u)) & 0xFFu);
 }
 
-bool pci_find_device(uint16_t vendor_id, uint16_t device_id, struct pci_device *out) {
-    for (uint8_t bus = 0; bus < 32; bus++) {
-        for (uint8_t slot = 0; slot < 32; slot++) {
-            uint16_t v0 = pci_read16(bus, slot, 0, 0x00);
+void pci_enumerate_all(void) {
+    g_pci_count = 0;
+    g_pci_scanned = true;
+
+    for (uint32_t bus = 0; bus < 256u; bus++) {
+        for (uint8_t slot = 0; slot < 32u; slot++) {
+            uint16_t v0 = pci_read16((uint8_t)bus, slot, 0, 0x00);
             if (v0 == 0xFFFFu) {
                 continue;
             }
-            uint8_t hdr = pci_read8(bus, slot, 0, 0x0E);
+            uint8_t hdr = pci_read8((uint8_t)bus, slot, 0, 0x0E);
             uint8_t max_func = (hdr & 0x80u) ? 8u : 1u;
             for (uint8_t func = 0; func < max_func; func++) {
-                uint16_t v = pci_read16(bus, slot, func, 0x00);
+                uint16_t v = pci_read16((uint8_t)bus, slot, func, 0x00);
                 if (v == 0xFFFFu) {
                     continue;
                 }
-                uint16_t d = pci_read16(bus, slot, func, 0x02);
-                if (v == vendor_id && d == device_id) {
-                    if (out != 0) {
-                        out->bus = bus;
-                        out->slot = slot;
-                        out->func = func;
-                        out->vendor_id = v;
-                        out->device_id = d;
-                        out->class_code = pci_read8(bus, slot, func, 0x0B);
-                        out->subclass = pci_read8(bus, slot, func, 0x0A);
-                        out->irq_line = pci_read8(bus, slot, func, 0x3C);
-                        for (int i = 0; i < 6; i++) {
-                            out->bar[i] = pci_read32(bus, slot, func, (uint8_t)(0x10 + i * 4));
-                        }
-                    }
-                    return true;
+                if (g_pci_count >= PCI_MAX_DEVICES) {
+                    return;
+                }
+                struct pci_device *d = &g_pci_devs[g_pci_count++];
+                d->bus        = (uint8_t)bus;
+                d->slot       = slot;
+                d->func       = func;
+                d->vendor_id  = v;
+                d->device_id  = pci_read16((uint8_t)bus, slot, func, 0x02);
+                d->prog_if    = pci_read8((uint8_t)bus, slot, func, 0x09);
+                d->subclass   = pci_read8((uint8_t)bus, slot, func, 0x0A);
+                d->class_code = pci_read8((uint8_t)bus, slot, func, 0x0B);
+                d->irq_line   = pci_read8((uint8_t)bus, slot, func, 0x3C);
+                for (int i = 0; i < 6; i++) {
+                    d->bar[i] = pci_read32((uint8_t)bus, slot, func, (uint8_t)(0x10 + i * 4));
                 }
             }
+        }
+    }
+}
+
+int pci_device_count(void) {
+    if (!g_pci_scanned) pci_enumerate_all();
+    return g_pci_count;
+}
+
+bool pci_get_device(int idx, struct pci_device *out) {
+    if (!g_pci_scanned) pci_enumerate_all();
+    if (idx < 0 || idx >= g_pci_count || out == 0) {
+        return false;
+    }
+    *out = g_pci_devs[idx];
+    return true;
+}
+
+bool pci_find_device(uint16_t vendor_id, uint16_t device_id, struct pci_device *out) {
+    if (!g_pci_scanned) pci_enumerate_all();
+    for (int i = 0; i < g_pci_count; i++) {
+        if (g_pci_devs[i].vendor_id == vendor_id && g_pci_devs[i].device_id == device_id) {
+            if (out != 0) *out = g_pci_devs[i];
+            return true;
         }
     }
     return false;

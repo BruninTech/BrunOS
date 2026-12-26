@@ -36,6 +36,7 @@
 #define SYS_AUDIO_CTL     32
 #define SYS_AUDIO_CLOSE   33
 #define SYS_TIME_CTL      34
+#define SYS_HWINFO        35
 
 #define BRUNOS_ENOENT       2
 #define BRUNOS_ENOEXEC      8

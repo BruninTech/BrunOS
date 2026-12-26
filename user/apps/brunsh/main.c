@@ -1,4 +1,5 @@
 #include <brunos/fs.h>
+#include <brunos/hwinfo.h>
 #include <brunos/syscall.h>
 #include <brunos/sysinfo.h>
 #include <brunos/time.h>
@@ -20,7 +21,7 @@ static int  g_hist_count = 0;
 
 static const char *const g_builtins[] = {
     "help", "ls", "cd", "pwd", "cat", "echo", "mkdir", "rm",
-    "cp", "mv", "clear", "mem", "fetch", "date", "desktop", "exit", "reboot", NULL
+    "cp", "mv", "clear", "mem", "fetch", "date", "hwinfo", "desktop", "exit", "reboot", NULL
 };
 
 static void write_str(int fd, const char *s) {
@@ -504,6 +505,7 @@ static void cmd_help(int out_fd) {
         "  mem                 Show memory usage\n"
         "  fetch               Show system summary\n"
         "  date                Show current date, time, timezone and RTC mode\n"
+        "  hwinfo              Show CPU, RAM, display, storage and PCI hardware\n"
         "  desktop             Return to the GUI desktop\n"
         "  exit [code]         Exit the shell\n"
         "  reboot              Reboot the system\n"
@@ -847,6 +849,32 @@ static void execute_line(char *line) {
                        ti.hw_year, ti.hw_month, ti.hw_day,
                        ti.hw_hour, ti.hw_minute, ti.hw_second);
         }
+    } else if (strcmp(cmd, "hwinfo") == 0) {
+        struct brunos_hwinfo *hw = (struct brunos_hwinfo *)malloc(sizeof(*hw));
+        if (hw == NULL || hwinfo_get(hw) < 0) {
+            write_err("hwinfo", "failed to query hardware info", -1);
+        } else {
+            uint64_t tot_mib = (hw->total_pages * hw->page_size) / (1024ULL * 1024ULL);
+            uint64_t hi_mib  = (hw->above_4g_pages * hw->page_size) / (1024ULL * 1024ULL);
+            out_printf(out_fd, "CPU     : %s (%s, %u logical CPUs)\n",
+                       hw->cpu_brand, hw->cpu_vendor, hw->logical_cpus);
+            out_printf(out_fd, "RAM     : %lu MiB total (%lu MiB >4G, %lu memmap entries)\n",
+                       tot_mib, hi_mib, hw->memmap_entries);
+            out_printf(out_fd, "Display : %lux%lux%u pitch=%lu B PAT=%s\n",
+                       hw->fb_width, hw->fb_height, hw->fb_bpp, hw->fb_pitch,
+                       hw->fb_pat_wc ? "WC" : "off");
+            out_printf(out_fd, "Storage : %s (%u ATA drive(s))\n",
+                       hw->disk_status, hw->ata_count);
+            out_printf(out_fd, "PCI     : %u device(s)\n", hw->pci_count);
+            for (uint32_t i = 0; i < hw->pci_count; i++) {
+                const struct brunos_pci_entry *p = &hw->pci[i];
+                out_printf(out_fd, "  %02X:%02X.%u  %04X:%04X  %02X:%02X  IRQ=%3u  %s\n",
+                           p->bus, p->slot, p->func, p->vendor_id, p->device_id,
+                           p->class_code, p->subclass, p->irq_line,
+                           hwinfo_pci_class_name(p->class_code, p->subclass));
+            }
+        }
+        if (hw != NULL) free(hw);
     } else if (strcmp(cmd, "desktop") == 0) {
         int64_t r = sys_desktop();
         if (r == -BRUNOS_EBUSY) {

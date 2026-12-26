@@ -2,6 +2,7 @@
 
 #include <stddef.h>
 #include "arch/gdt.h"
+#include "arch/hwinfo.h"
 #include "arch/io.h"
 #include "audio/mixer.h"
 #include "drivers/fb.h"
@@ -23,6 +24,7 @@
 #include "uapi/fs.h"
 #include "uapi/gui.h"
 #include "uapi/syscall.h"
+#include "uapi/hwinfo.h"
 #include "uapi/sysinfo.h"
 #include "uapi/time.h"
 
@@ -66,7 +68,7 @@ void syscall_init(void) {
     uint64_t star = ((uint64_t)0x13ULL << 48) | ((uint64_t)0x08ULL << 32);
     wrmsr(IA32_STAR_MSR, star);
     wrmsr(IA32_LSTAR_MSR, (uint64_t)(uintptr_t)syscall_entry);
-    wrmsr(IA32_FMASK_MSR, 0x4700ULL); /* Clear IF, DF, TF, NT on syscall entry */
+    wrmsr(IA32_FMASK_MSR, 0x44700ULL); /* Clear IF, DF, TF, NT, and AC on syscall entry */
 
     wrmsr(IA32_GS_BASE_MSR, 0ULL);
     wrmsr(IA32_KERNEL_GS_BASE_MSR, (uint64_t)(uintptr_t)&g_cpu_local);
@@ -444,7 +446,9 @@ static int64_t sys_reboot(void) {
     outb(0x64, 0xFE);
     io_wait();
 
-    /* Fallback: PCI reset control register. */
+    /* Fallback: Intel ICH PCI reset control register (0x02 then 0x06). */
+    outb(0xCF9, 0x02);
+    io_wait();
     outb(0xCF9, 0x06);
     io_wait();
 
@@ -782,6 +786,24 @@ int64_t syscall_dispatch(struct syscall_frame *frame) {
             }
         } else {
             ret = -BRUNOS_EINVAL;
+        }
+        break;
+    }
+    case SYS_HWINFO: {
+        struct vmm_space *space = thread_current_space();
+        struct brunos_hwinfo *user_hw = (struct brunos_hwinfo *)(uintptr_t)arg1;
+        if (!vmm_validate_user_range(space, user_hw, sizeof(*user_hw), true)) {
+            ret = -BRUNOS_EFAULT;
+        } else {
+            struct brunos_hwinfo *khw = (struct brunos_hwinfo *)kmalloc(sizeof(*khw));
+            if (khw == NULL) {
+                ret = -BRUNOS_ENOMEM;
+            } else {
+                hwinfo_collect(khw);
+                memcpy(user_hw, khw, sizeof(*khw));
+                kfree(khw);
+                ret = 0;
+            }
         }
         break;
     }

@@ -40,7 +40,10 @@ struct vfs_fs_ops {
                       const char *new_rel, bool new_must_be_dir);
 };
 
-void vfs_init(const struct limine_module_response *mods);
+void vfs_init(const struct limine_module_response *mods, bool disable_disk);
+bool vfs_disk_mounted(void);
+int  vfs_skipped_drive_count(void);
+const char *vfs_disk_status(void);
 void vfs_init_stdio(struct vfs_file **fds);
 struct vfs_file *vfs_alloc_file(const struct vfs_fs_ops *ops, void *fs_data,
                                 void *node, uint32_t open_flags, uint32_t type);

@@ -302,6 +302,62 @@ bool vmm_validate_user_range(struct vmm_space *space, const void *ptr, size_t le
     return true;
 }
 
+#define HUGE_PAGE_2M  (2ULL * 1024ULL * 1024ULL)
+
+static bool map_2m_page_locked(struct vmm_space *space, uint64_t virt, uint64_t phys, uint64_t flags) {
+    size_t pml4_idx = (size_t)((virt >> 39) & 0x1FFULL);
+    size_t pdpt_idx = (size_t)((virt >> 30) & 0x1FFULL);
+    size_t pd_idx   = (size_t)((virt >> 21) & 0x1FFULL);
+    uint64_t *pml4 = phys_to_table(space->pml4_phys);
+    uint64_t *pdpt = get_or_alloc_next_table(pml4, pml4_idx, false);
+    if (pdpt == NULL) return false;
+    uint64_t *pd = get_or_alloc_next_table(pdpt, pdpt_idx, false);
+    if (pd == NULL) return false;
+    /* Defensive guard: never overwrite an existing 4 KiB page-table pointer with a 2 MiB leaf. */
+    if ((pd[pd_idx] & VMM_FLAG_PRESENT) && !(pd[pd_idx] & PTE_PS_FLAG)) {
+        return false;
+    }
+    uint64_t entry_flags = flags & ~VMM_FLAG_NX;
+    if (flags & VMM_FLAG_NX) entry_flags |= g_nx_mask;
+    pd[pd_idx] = (phys & 0x000FFFFFFFE00000ULL) | entry_flags | PTE_PS_FLAG | VMM_FLAG_PRESENT;
+    return true;
+}
+
+static void map_range_hhdm(struct vmm_space *space, uint64_t p_start, uint64_t p_end,
+                           uint64_t fb_pstart, uint64_t fb_pend, uint64_t flags,
+                           bool allow_huge) {
+    uint64_t p = align_down(p_start, PAGE_SIZE);
+    uint64_t end = align_up(p_end, PAGE_SIZE);
+    while (p < end) {
+        bool overlaps_fb = (fb_pend > fb_pstart) &&
+                           (p + HUGE_PAGE_2M > fb_pstart) && (p < fb_pend);
+        if (allow_huge && !overlaps_fb &&
+            ((p & (HUGE_PAGE_2M - 1ULL)) == 0) &&
+            ((p + HUGE_PAGE_2M) <= end) && ((p + HUGE_PAGE_2M) > p)) {
+            uint64_t irq = spin_lock_irqsave(&g_vmm_lock);
+            bool mapped_2m = map_2m_page_locked(space, g_hhdm_offset + p, p, flags);
+            spin_unlock_irqrestore(&g_vmm_lock, irq);
+            if (mapped_2m) {
+                p += HUGE_PAGE_2M;
+                continue;
+            }
+            /* Fall back to 4 KiB pages for this 2 MiB span. */
+            uint64_t span_end = p + HUGE_PAGE_2M;
+            while (p < span_end && p < end) {
+                if (!vmm_map_page(space, g_hhdm_offset + p, p, flags)) {
+                    kernel_panic("VMM failed to map HHDM fallback page during initialization");
+                }
+                p += PAGE_SIZE;
+            }
+        } else {
+            if (!vmm_map_page(space, g_hhdm_offset + p, p, flags)) {
+                kernel_panic("VMM failed to map HHDM page during initialization");
+            }
+            p += PAGE_SIZE;
+        }
+    }
+}
+
 static void map_range(struct vmm_space *space, uint64_t virt_start, uint64_t virt_end,
                       uint64_t phys_start, uint64_t flags) {
     uint64_t v = align_down(virt_start, PAGE_SIZE);
@@ -373,30 +429,36 @@ void vmm_init(const struct limine_memmap_response *memmap,
     uint64_t ro_nx = VMM_FLAG_PRESENT | VMM_FLAG_NX;
     uint64_t rx    = VMM_FLAG_PRESENT;
 
+    uint64_t fb_virt = (uint64_t)(uintptr_t)fb->address;
+    uint64_t fb_pstart = 0;
+    uint64_t fb_pend = 0;
+    if (fb_virt >= g_hhdm_offset) {
+        uint64_t fb_phys = fb_virt - g_hhdm_offset;
+        uint64_t fb_size = fb->height * fb->pitch;
+        fb_pstart = align_down(fb_phys, PAGE_SIZE);
+        fb_pend   = align_up(fb_phys + fb_size, PAGE_SIZE);
+    }
+
     for (uint64_t i = 0; i < memmap->entry_count; i++) {
         const struct limine_memmap_entry *e = memmap->entries[i];
         if (!should_map_hhdm_type(e->type) || e->length == 0) {
             continue;
         }
+        uint64_t end_raw = e->base + e->length;
+        if (end_raw < e->base) end_raw = UINT64_MAX - PAGE_SIZE + 1ULL;
         uint64_t p_start = align_down(e->base, PAGE_SIZE);
-        uint64_t p_end   = align_up(e->base + e->length, PAGE_SIZE);
-        uint64_t mflags = (e->type == LIMINE_MEMMAP_FRAMEBUFFER) ? fb_flags : rw_nx;
-        map_range(&g_kernel_space,
-                  g_hhdm_offset + p_start,
-                  g_hhdm_offset + p_end,
-                  p_start,
-                  mflags);
+        uint64_t p_end   = align_up(end_raw, PAGE_SIZE);
+        bool is_fb = (e->type == LIMINE_MEMMAP_FRAMEBUFFER);
+        uint64_t mflags = is_fb ? fb_flags : rw_nx;
+        map_range_hhdm(&g_kernel_space, p_start, p_end, fb_pstart, fb_pend, mflags, !is_fb);
     }
 
     /* Ensure full framebuffer range is explicitly mapped as Write-Combining (PAT=1). */
-    uint64_t fb_virt = (uint64_t)(uintptr_t)fb->address;
-    if (fb_virt >= g_hhdm_offset) {
-        uint64_t fb_phys = fb_virt - g_hhdm_offset;
-        uint64_t fb_size = fb->height * fb->pitch;
+    if (fb_pend > fb_pstart) {
         map_range(&g_kernel_space,
                   align_down(fb_virt, PAGE_SIZE),
-                  align_up(fb_virt + fb_size, PAGE_SIZE),
-                  align_down(fb_phys, PAGE_SIZE),
+                  align_up(fb_virt + (fb->height * fb->pitch), PAGE_SIZE),
+                  fb_pstart,
                   fb_flags);
     }
 

@@ -5,13 +5,17 @@
 #include "limine.h"
 #include "arch/fpu.h"
 #include "arch/gdt.h"
+#include "arch/hwinfo.h"
 #include "arch/idt.h"
+#include "arch/io.h"
 #include "audio/mixer.h"
 #include "drivers/ac97.h"
+#include "drivers/ata.h"
 #include "drivers/console.h"
 #include "drivers/fb.h"
 #include "drivers/keyboard.h"
 #include "drivers/mouse.h"
+#include "drivers/pci.h"
 #include "drivers/pic.h"
 #include "drivers/pit.h"
 #include "drivers/ps2.h"
@@ -93,12 +97,17 @@ __attribute__((used, section(".limine_requests_end")))
 static volatile uint64_t limine_requests_end_marker[] = LIMINE_REQUESTS_END_MARKER;
 
 enum boot_mode {
-    BOOT_MODE_GUI   = 0,
-    BOOT_MODE_SHELL = 1,
-    BOOT_MODE_TEST  = 2
+    BOOT_MODE_GUI    = 0,
+    BOOT_MODE_SHELL  = 1,
+    BOOT_MODE_TEST   = 2,
+    BOOT_MODE_HWINFO = 3
 };
 
 static enum boot_mode g_boot_mode = BOOT_MODE_GUI;
+static bool g_safe_mode     = false;
+static bool g_disable_disk  = false;
+static bool g_disable_audio = false;
+static bool g_verbose_boot  = false;
 
 static bool cmdline_has_token(const char *cmdline, const char *needle) {
     if (cmdline == NULL || needle == NULL) {
@@ -794,10 +803,154 @@ static void run_gui_mode(void) {
     }
 }
 
+static void do_reboot_hw(void) {
+    serial_puts("[SYS] Reboot requested\n");
+    __asm__ volatile("cli");
+    for (uint32_t i = 0; i < 100000u; i++) {
+        if ((inb(0x64) & 0x02u) == 0) break;
+    }
+    outb(0x64, 0xFE);
+    io_wait();
+    outb(0xCF9, 0x02);
+    io_wait();
+    outb(0xCF9, 0x06);
+    io_wait();
+    halt_forever();
+}
+
+static void run_hwinfo_mode(void) {
+    tty_set_screen_enabled(false);
+    console_disable();
+
+    static struct brunos_hwinfo hw;
+    hwinfo_collect(&hw);
+
+    uint64_t w = fb_width();
+    uint64_t h = fb_height();
+    uint32_t bg     = fb_pack_rgb(0x0B, 0x12, 0x20);
+    uint32_t bar    = fb_pack_rgb(0x00, 0x78, 0xD7);
+    uint32_t acc    = fb_pack_rgb(0x38, 0xBD, 0xF8);
+    uint32_t card   = fb_pack_rgb(0x16, 0x20, 0x32);
+    uint32_t rowalt = fb_pack_rgb(0x1E, 0x29, 0x3B);
+    uint32_t white  = fb_pack_rgb(0xFF, 0xFF, 0xFF);
+    uint32_t fg     = fb_pack_rgb(0xE5, 0xE7, 0xEB);
+    uint32_t muted  = fb_pack_rgb(0x94, 0xA3, 0xB8);
+    uint32_t ok     = fb_pack_rgb(0x4A, 0xDE, 0x80);
+    uint32_t warn   = fb_pack_rgb(0xFB, 0xBF, 0x24);
+
+    fb_clear(bg);
+    fb_fill_rect(0, 0, w, 46, bar);
+    fb_fill_rect(0, 44, w, 2, acc);
+    fb_draw_string(20, 14, "BrunOS 64  |  Hardware Info (Real PC Diagnostics)", white, bar);
+
+    uint64_t y = 60;
+    char line[160];
+    uint64_t tot_mib  = (hw.total_pages * hw.page_size) / (1024ULL * 1024ULL);
+    uint64_t free_mib = (hw.free_pages * hw.page_size) / (1024ULL * 1024ULL);
+    uint64_t hi_mib   = (hw.above_4g_pages * hw.page_size) / (1024ULL * 1024ULL);
+
+    ksnprintf(line, sizeof(line), "CPU     : %s (%s, Fam %u Mod %u Step %u, %u logical CPUs)",
+              hw.cpu_brand, hw.cpu_vendor, hw.cpu_family, hw.cpu_model,
+              hw.cpu_stepping, hw.logical_cpus);
+    fb_draw_string(20, y, line, white, bg); y += 18;
+
+    ksnprintf(line, sizeof(line), "RAM     : %lu MiB usable (%lu MiB free, %lu MiB >4 GiB, %lu memmap entries, max=0x%012lx)",
+              tot_mib, free_mib, hi_mib, hw.memmap_entries, hw.highest_phys);
+    fb_draw_string(20, y, line, acc, bg); y += 18;
+
+    ksnprintf(line, sizeof(line), "Display : %lux%lux%u  pitch=%lu B  RGB=%u/%u/%u shifts=%u/%u/%u  PAT=%s",
+              hw.fb_width, hw.fb_height, hw.fb_bpp, hw.fb_pitch,
+              hw.fb_r_size, hw.fb_g_size, hw.fb_b_size,
+              hw.fb_r_shift, hw.fb_g_shift, hw.fb_b_shift,
+              hw.fb_pat_wc ? "WC" : "off");
+    fb_draw_string(20, y, line, fg, bg); y += 18;
+
+    ksnprintf(line, sizeof(line), "Devices : PS2=%s KBD=%s MOUSE=%s | AC97=%s (%u Hz) | Safe=%s",
+              hw.ps2_ctrl ? "OK" : "NO",
+              hw.ps2_kbd ? "OK" : "LEGACY",
+              hw.ps2_mouse ? "OK" : "NO",
+              hw.ac97_ok ? "OK" : (hw.noaudio ? "OFF" : "NO"),
+              hw.ac97_ok ? hw.ac97_rate : 0u,
+              hw.safe_mode ? "YES" : "NO");
+    fb_draw_string(20, y, line, fg, bg); y += 18;
+
+    ksnprintf(line, sizeof(line), "Storage : %s  (ATA drives: %u)",
+              hw.disk_status, hw.ata_count);
+    fb_draw_string(20, y, line, hw.disk_mounted ? ok : warn, bg); y += 22;
+
+    for (uint32_t i = 0; i < hw.ata_count && y + 40 < h; i++) {
+        const struct brunos_ata_entry *a = &hw.ata[i];
+        ksnprintf(line, sizeof(line), "  ATA %u (ch%u/%u): %s  %lu MiB  label='%s'  %s",
+                  i, a->channel, a->slave, a->model[0] ? a->model : "ATA-HDD",
+                  (a->sectors * 512ULL) / (1024ULL * 1024ULL),
+                  a->label[0] ? a->label : "-",
+                  a->mounted_rw ? "[MOUNTED RW]" : "[UNTOUCHED]");
+        fb_draw_string(20, y, line, a->mounted_rw ? ok : muted, bg);
+        y += 16;
+    }
+
+    y += 8;
+    ksnprintf(line, sizeof(line), "PCI Devices (%u detected):", hw.pci_count);
+    fb_draw_string(20, y, line, acc, bg); y += 20;
+
+    fb_fill_rect(20, y, (w > 40) ? (w - 40) : w, 20, bar);
+    fb_draw_string(28, y + 2, "BUS:DV.F   VID :DID    CLS:SB  IRQ  TYPE", white, bar);
+    y += 20;
+
+    uint32_t max_rows = (h > y + 44) ? (uint32_t)((h - y - 44) / 18) : 0;
+    for (uint32_t i = 0; i < hw.pci_count && i < max_rows; i++) {
+        const struct brunos_pci_entry *p = &hw.pci[i];
+        uint32_t rbg = (i & 1u) ? rowalt : card;
+        fb_fill_rect(20, y, (w > 40) ? (w - 40) : w, 18, rbg);
+        ksnprintf(line, sizeof(line), "%02X:%02X.%u    %04X:%04X   %02X :%02X  %3u  %s",
+                  p->bus, p->slot, p->func,
+                  p->vendor_id, p->device_id,
+                  p->class_code, p->subclass,
+                  p->irq_line,
+                  hwinfo_pci_class_name(p->class_code, p->subclass));
+        fb_draw_string(28, y + 1, line, fg, rbg);
+        y += 18;
+    }
+
+    fb_fill_rect(0, h - 30, w, 30, bar);
+    fb_draw_string(20, h - 22, "Keys: [D] Desktop   [Enter/Esc] Shell   [R] Reboot", white, bar);
+    kprintf("[HWINFO] Screen ready: cpu='%s' ram=%luMiB (>4G=%luMiB) pci=%u\n",
+            hw.cpu_brand, tot_mib, hi_mib, hw.pci_count);
+
+    for (;;) {
+        struct key_event kev;
+        while (kbd_pop_event(&kev)) {
+            if (!kev.pressed) continue;
+            if (kev.keycode == KEY_ENTER || kev.keycode == KEY_ESC) {
+                if (run_shell_mode()) {
+                    run_gui_mode();
+                }
+                return;
+            }
+            if (kev.ch == 'd' || kev.ch == 'D') {
+                run_gui_mode();
+                return;
+            }
+            if (kev.ch == 'r' || kev.ch == 'R') {
+                do_reboot_hw();
+            }
+        }
+        thread_sleep_ms(20);
+    }
+}
+
 static void init_thread(void *arg) {
     (void)arg;
 
+    if (g_boot_mode == BOOT_MODE_HWINFO) {
+        run_hwinfo_mode();
+        return;
+    }
     if (g_boot_mode == BOOT_MODE_GUI) {
+        if (g_verbose_boot) {
+            thread_sleep_ms(800);
+        }
+        console_disable();
         run_gui_mode();
         return;
     }
@@ -809,6 +962,7 @@ static void init_thread(void *arg) {
     }
 
     tty_set_screen_enabled(false);
+    console_disable();
     sched_run_tests();
     user_run_tests();
 
@@ -864,27 +1018,48 @@ void kmain(void) {
     struct limine_framebuffer *fb = framebuffer_request.response->framebuffers[0];
     fb_init(fb);
 
+    /* Enable verbose on-screen boot log immediately on the framebuffer. */
+    uint32_t boot_bg = fb_pack_rgb(0x0B, 0x12, 0x20);
+    uint32_t boot_fg = fb_pack_rgb(0xE5, 0xE7, 0xEB);
+    fb_clear(boot_bg);
+    console_init(16, 16, boot_fg, boot_bg);
+
     if (hhdm_request.response == NULL || memmap_request.response == NULL ||
         exec_addr_request.response == NULL) {
-        serial_puts("[FATAL] Missing HHDM, memmap, or executable address response.\n");
+        kprintf("[FATAL] Missing HHDM, memmap, or executable address response.\n");
         halt_forever();
     }
 
+    kprintf("=== BrunOS 64 Verbose Boot Log ===\n");
     kprintf("Framebuffer  : %lux%lux%u, pitch %lu bytes, addr %p\n",
             fb_width(), fb_height(), (unsigned)fb_bpp(), fb_pitch(), fb_address());
     kprintf("HHDM offset  : 0x%016lx\n", hhdm_request.response->offset);
 
     const char *cmdline = (cmdline_request.response != NULL) ? cmdline_request.response->cmdline : NULL;
-    if (cmdline_has_token(cmdline, "mode=test")) {
+    if (cmdline_has_token(cmdline, "mode=hwinfo")) {
+        g_boot_mode = BOOT_MODE_HWINFO;
+    } else if (cmdline_has_token(cmdline, "mode=test")) {
         g_boot_mode = BOOT_MODE_TEST;
     } else if (cmdline_has_token(cmdline, "mode=shell")) {
         g_boot_mode = BOOT_MODE_SHELL;
     } else {
         g_boot_mode = BOOT_MODE_GUI;
     }
-    const char *mode_name = (g_boot_mode == BOOT_MODE_TEST) ? "test" :
-                            (g_boot_mode == BOOT_MODE_SHELL ? "shell" : "gui");
+    g_safe_mode     = cmdline_has_token(cmdline, "safe");
+    g_disable_disk  = g_safe_mode || cmdline_has_token(cmdline, "nodisk");
+    g_disable_audio = g_safe_mode || cmdline_has_token(cmdline, "noaudio");
+    g_verbose_boot  = g_safe_mode || cmdline_has_token(cmdline, "verbose");
+
+    hwinfo_set_boot_flags(g_safe_mode, g_disable_disk, g_disable_audio);
+    gui_set_safe_mode(g_safe_mode);
+
+    const char *mode_name = (g_boot_mode == BOOT_MODE_HWINFO) ? "hwinfo" :
+                            (g_boot_mode == BOOT_MODE_TEST ? "test" :
+                            (g_boot_mode == BOOT_MODE_SHELL ? "shell" : "gui"));
     kprintf("Boot mode    : %s (cmdline: %s)\n", mode_name, cmdline ? cmdline : "<none>");
+    if (g_safe_mode) {
+        kprintf("[SAFE] Safe mode active: disk & audio probing disabled\n");
+    }
 
     gdt_init();
     kprintf("[OK] GDT + TSS loaded (kernel/user descriptors + IST1 for #DF)\n");
@@ -898,9 +1073,10 @@ void kmain(void) {
     rtc_init();
 
     pmm_init(memmap_request.response, hhdm_request.response->offset);
-    kprintf("[OK] PMM ready: %lu usable pages (%lu MiB), %lu free, bitmap %lu KiB\n",
+    kprintf("[OK] PMM ready: %lu usable pages (%lu MiB, %lu MiB >4G), %lu free, bitmap %lu KiB\n",
             pmm_total_usable_pages(),
             (pmm_total_usable_pages() * PAGE_SIZE) / (1024ULL * 1024ULL),
+            (pmm_above_4g_pages() * PAGE_SIZE) / (1024ULL * 1024ULL),
             pmm_free_page_count(),
             pmm_bitmap_bytes() / 1024ULL);
 
@@ -918,16 +1094,27 @@ void kmain(void) {
         mm_run_stress_tests();
     }
 
-    vfs_init(module_request.response);
-    rtc_load_config();
+    pci_enumerate_all();
+    kprintf("[OK] PCI bus scan complete: %d device(s) found\n", pci_device_count());
+
+    vfs_init(module_request.response, g_disable_disk);
+    if (vfs_disk_mounted()) {
+        rtc_load_config();
+    }
     tty_init();
 
     ps2_init((int32_t)fb_width(), (int32_t)fb_height());
-    kprintf("[OK] PS/2 initialized: keyboard=%s (default), mouse=%s (IRQ1 + IRQ12)\n",
+    kprintf("[OK] PS/2 initialized: ctrl=%s kbd=%s(%s) mouse=%s\n",
+            ps2_ctrl_present() ? "ok" : "missing",
+            ps2_kbd_present() ? "ok" : "legacy/timeout",
             kbd_layout_name(kbd_get_layout()),
             ps2_mouse_present() ? "present" : "missing");
 
-    ac97_init();
+    if (g_disable_audio) {
+        kprintf("[INFO] Audio probing skipped (safe/noaudio mode)\n");
+    } else {
+        ac97_init();
+    }
     audio_mixer_init();
 
     fpu_init();
@@ -940,7 +1127,9 @@ void kmain(void) {
     kprintf("[OK] SYSCALL/SYSRET enabled (STAR/LSTAR/FMASK + canonical check)\n");
 
     sched_init();
-    audio_mixer_start_thread();
+    if (!g_disable_audio) {
+        audio_mixer_start_thread();
+    }
     if (thread_create("init", init_thread, NULL) == UINT64_MAX) {
         serial_puts("[FATAL] Failed to create init kernel thread.\n");
         halt_forever();

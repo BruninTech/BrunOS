@@ -23,14 +23,14 @@
 #include "uapi/syscall.h"
 
 #define GUI_MAX_WINDOWS   16u
-#define WIN_SLOT_STRIDE   (4ULL * 1024ULL * 1024ULL) /* 4 MiB per window buffer */
+#define WIN_SLOT_STRIDE   (8ULL * 1024ULL * 1024ULL) /* 8 MiB per window buffer */
 #define USER_WINBUF_BASE  0x0000600000000000ULL
 #define BACKBUF_BASE_VA   KGUI_REGION_BASE
-#define WINBUF_KBASE_VA   (KGUI_REGION_BASE + 8ULL * 1024ULL * 1024ULL)
-#define WALLBUF_KBASE_VA  (KGUI_REGION_BASE + 72ULL * 1024ULL * 1024ULL)
+#define WINBUF_KBASE_VA   (KGUI_REGION_BASE + 64ULL * 1024ULL * 1024ULL)
+#define WALLBUF_KBASE_VA  (KGUI_REGION_BASE + 256ULL * 1024ULL * 1024ULL)
 #define CTX_MENU_W        204
 #define CTX_MENU_ITEM_H   30
-#define CTX_MENU_ITEMS    2
+#define CTX_MENU_ITEMS    3
 #define CTX_MENU_H        (CTX_MENU_ITEMS * CTX_MENU_ITEM_H + 4)
 
 #define TASKBAR_H         38
@@ -142,6 +142,8 @@ static bool g_gui_active = false;
 static bool g_gui_initialized = false;
 static bool g_wants_shell = false;
 static bool g_wants_desktop = false;
+static bool g_safe_mode = false;
+static bool g_disk_mounted = false;
 
 static int32_t g_sw = 1024;
 static int32_t g_sh = 768;
@@ -475,9 +477,14 @@ static void bb_draw_logo(int32_t lx, int32_t ly, int32_t s, struct g_rect clip) 
 }
 
 static struct g_rect desktop_icon_rect(int idx) {
+    int usable_h = g_sh - TASKBAR_H - DESKTOP_ICON_Y0 - 8;
+    int per_col = usable_h / DESKTOP_ICON_STEP;
+    if (per_col < 1) per_col = 1;
+    int col = idx / per_col;
+    int row = idx % per_col;
     return (struct g_rect){
-        DESKTOP_ICON_X,
-        DESKTOP_ICON_Y0 + idx * DESKTOP_ICON_STEP,
+        DESKTOP_ICON_X + col * (DESKTOP_ICON_W + 14),
+        DESKTOP_ICON_Y0 + row * DESKTOP_ICON_STEP,
         DESKTOP_ICON_W,
         DESKTOP_ICON_H
     };
@@ -491,7 +498,8 @@ static void bb_draw_ctx_menu(struct g_rect clip) {
     if (!g_ctx_open) return;
     static const char *const ctx_labels[CTX_MENU_ITEMS] = {
         "Wallpaper settings",
-        "Time & Date settings"
+        "Time & Date settings",
+        "Hardware Info"
     };
     struct g_rect mr = ctx_menu_rect();
     struct g_rect mv;
@@ -598,6 +606,25 @@ static void bb_draw_desktop(struct g_rect clip) {
     }
     for (int i = 0; i < DESKTOP_ICON_CNT; i++) {
         bb_draw_desktop_icon(i, clip);
+    }
+
+    if (!g_disk_mounted || g_safe_mode) {
+        const char *badge = g_safe_mode
+            ? "SAFE MODE (RAM only, no disk, no audio)"
+            : "RAM-only mode (no BRUNOS64 disk)";
+        int32_t bw = (int32_t)strlen(badge) * FONT_WIDTH + 20;
+        struct g_rect br = { g_sw - bw - 14, 14, bw, 26 };
+        struct g_rect bv;
+        if (rect_intersect(br, clip, &bv)) {
+            uint32_t bg = g_safe_mode ? 0x007C2D12u : 0x001E293Bu;
+            uint32_t bd = g_safe_mode ? 0x00F59E0Bu : 0x0038BDF8u;
+            bb_fill_rect(br, bg, clip);
+            bb_fill_rect((struct g_rect){ br.x, br.y, br.w, 1 }, bd, clip);
+            bb_fill_rect((struct g_rect){ br.x, br.y + br.h - 1, br.w, 1 }, bd, clip);
+            bb_fill_rect((struct g_rect){ br.x, br.y, 1, br.h }, bd, clip);
+            bb_fill_rect((struct g_rect){ br.x + br.w - 1, br.y, 1, br.h }, bd, clip);
+            bb_draw_text(br.x + 10, br.y + 5, badge, COL_WHITE, clip);
+        }
     }
 }
 
@@ -975,8 +1002,8 @@ void gui_init(void) {
 
     size_t bb_bytes = (size_t)g_sw * (size_t)g_sh * 4u;
     g_backbuf_pages = (size_t)(align_up_page(bb_bytes) / PAGE_SIZE);
-    if (g_backbuf_pages > 2048u) {
-        kernel_panic("gui_init: framebuffer exceeds 8 MiB backbuffer slot");
+    if (g_backbuf_pages > 16384u) {
+        kernel_panic("gui_init: framebuffer exceeds 64 MiB backbuffer slot");
     }
 
     uint64_t map_flags = VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_NX;
@@ -1005,13 +1032,14 @@ void gui_init(void) {
     g_had_windows = false;
     g_mem_checked = false;
 
-    g_cur_x = mouse_x();
-    g_cur_y = mouse_y();
+    g_cur_x = g_sw / 2;
+    g_cur_y = g_sh / 2;
     g_drawn_cur_x = g_cur_x;
     g_drawn_cur_y = g_cur_y;
     g_last_clock_key = UINT64_MAX;
     g_ctx_open = false;
     g_ctx_hover = -1;
+    g_disk_mounted = vfs_disk_mounted();
 
     gui_load_saved_wallpaper();
 
@@ -1380,6 +1408,8 @@ static void handle_mouse_click_locked(int32_t mx, int32_t my, uint8_t btns,
                 *out_menu_action = 100; /* open Wallpaper Settings */
             } else if (item == 1) {
                 *out_menu_action = 101; /* open Time & Date Settings */
+            } else if (item == 2) {
+                *out_menu_action = 102; /* open Hardware Info */
             }
             return;
         }
@@ -1541,6 +1571,8 @@ static void execute_menu_action(int action) {
         (void)process_spawn_path("/initrd/bin/wallpaper.elf", 0, NULL);
     } else if (action == 101) {
         (void)process_spawn_path("/initrd/bin/timeset.elf", 0, NULL);
+    } else if (action == 102) {
+        (void)process_spawn_path("/initrd/bin/hwinfo.elf", 0, NULL);
     } else if (action >= 0 && action < DESKTOP_ICON_CNT) {
         (void)process_spawn_path(g_app_paths[action], 0, NULL);
     } else if (action == 6) {
@@ -1552,6 +1584,8 @@ static void execute_menu_action(int action) {
             if ((inb(0x64) & 0x02u) == 0) break;
         }
         outb(0x64, 0xFE);
+        io_wait();
+        outb(0xCF9, 0x02);
         io_wait();
         outb(0xCF9, 0x06);
         io_wait();
@@ -1883,6 +1917,10 @@ void gui_resume(void) {
     spin_unlock_irqrestore(&g_gui_lock, irq);
     gui_compose();
     kprintf("[GUI] Returned to desktop (%u window(s) preserved)\n", g_zcount);
+}
+
+void gui_set_safe_mode(bool safe) {
+    g_safe_mode = safe;
 }
 
 void gui_notify_time_changed(void) {

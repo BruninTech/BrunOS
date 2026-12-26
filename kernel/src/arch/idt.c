@@ -73,5 +73,11 @@ void isr_dispatch(struct interrupt_frame *frame) {
         return;
     }
 
-    kprintf("[WARN] Unhandled interrupt vector %lu\n", vec);
+    static uint64_t unhandled_count = 0;
+    if (unhandled_count < 8) {
+        kprintf("[WARN] Unhandled interrupt vector %lu\n", vec);
+    } else if (unhandled_count == 8) {
+        kprintf("[WARN] Suppressing further unhandled interrupt warnings\n");
+    }
+    unhandled_count++;
 }

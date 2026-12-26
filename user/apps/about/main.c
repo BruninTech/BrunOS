@@ -56,17 +56,20 @@ static void draw_about(const struct win_info *win) {
                  (info.kbd_layout == 0) ? "ABNT2" : "US");
         gfx_draw_text(win, 28, 166, line, FG, CARD);
         snprintf(line, sizeof(line), "Storage      : %s",
-                 has_disk ? "/disk (ATA FAT32 LFN)" : "RAMFS only");
-        gfx_draw_text(win, 28, 186, line, has_disk ? 0x004ADE80u : MUTED, CARD);
+                 has_disk ? "/disk (BRUNOS64 FAT32)" : "RAM only (no BRUNOS64)");
+        gfx_draw_text(win, 28, 186, line, has_disk ? 0x004ADE80u : 0x00FBBF24u, CARD);
         snprintf(line, sizeof(line), "Uptime       : %02lu:%02lu:%02lu  |  Threads: %lu",
                  hrs, mins % 60ULL, secs % 60ULL, info.active_threads);
         gfx_draw_text(win, 28, 206, line, MUTED, CARD);
     }
 
-    /* OK button */
+    /* Hardware Info & OK buttons */
+    gfx_fill_rect(win, 180, 240, 124, 28, 0x00263549u);
+    gfx_draw_border(win, 180, 240, 124, 28, BORDER);
+    gfx_draw_text(win, 190, 246, "Hardware Info", WHITE, 0x00263549u);
     gfx_fill_rect(win, 314, 240, 90, 28, HEADER);
     gfx_draw_text(win, 351, 246, "OK", WHITE, HEADER);
-    gfx_draw_text(win, 18, 246, "BrunOS 64 - Desktop OS", MUTED, BG);
+    gfx_draw_text(win, 18, 246, "BrunOS 64 - OS", MUTED, BG);
     gfx_draw_border(win, 0, 0, (int32_t)win->width, (int32_t)win->height, BORDER);
 }
 
@@ -91,9 +94,12 @@ int main(void) {
                 break;
             }
             if (ev.type == WIN_EV_MOUSE_DOWN && (ev.changed & MOUSE_BTN_LEFT) &&
-                ev.mouse_x >= 314 && ev.mouse_x < 404 &&
-                ev.mouse_y >= 238 && ev.mouse_y < 266) {
-                break;
+                ev.mouse_y >= 238 && ev.mouse_y < 268) {
+                if (ev.mouse_x >= 180 && ev.mouse_x < 304) {
+                    (void)spawn("/initrd/bin/hwinfo.elf", NULL);
+                } else if (ev.mouse_x >= 314 && ev.mouse_x < 404) {
+                    break;
+                }
             }
         }
         struct brunos_sysinfo info;

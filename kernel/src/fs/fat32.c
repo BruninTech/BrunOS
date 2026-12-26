@@ -1599,9 +1599,10 @@ static const struct vfs_fs_ops g_fat32_ops = {
     .rename      = fat32_rename_op,
 };
 
-static bool try_parse_bpb(uint64_t part_lba, struct fat32_fs *fs) {
+static bool try_parse_bpb_drive(int drive_idx, uint64_t part_lba,
+                                struct fat32_fs *fs, char out_label[12]) {
     uint8_t sec[512];
-    if (!ata_read_sectors(part_lba, 1, sec)) {
+    if (!ata_read_drive(drive_idx, part_lba, 1, sec)) {
         return false;
     }
     if (sec[510] != 0x55u || sec[511] != 0xAAu) {
@@ -1641,34 +1642,115 @@ static bool try_parse_bpb(uint64_t part_lba, struct fat32_fs *fs) {
     fs->fsinfo_sector = bpb->fs_info;
     fs->has_fsinfo = (bpb->fs_info > 0 && bpb->fs_info < bpb->reserved_sectors);
     fs->next_free_hint = 2u;
-    return true;
-}
 
-void *fat32_mount(void) {
-    if (!ata_present()) {
-        return NULL;
-    }
-
-    /* Try raw superfloppy FAT32 at LBA 0 first. */
-    if (!try_parse_bpb(0, &g_fs)) {
-        /* Try MBR partitions (types 0x0B / 0x0C). */
-        uint8_t mbr[512];
-        if (!ata_read_sectors(0, 1, mbr) || mbr[510] != 0x55u || mbr[511] != 0xAAu) {
-            return NULL;
+    /* Extract volume label strictly read-only: prefer root ATTR_VOLUME_ID entry, fallback BPB. */
+    if (out_label != NULL) {
+        memset(out_label, 0, 12);
+        char bpb_lbl[12];
+        memcpy(bpb_lbl, bpb->volume_label, 11);
+        bpb_lbl[11] = '\0';
+        for (int i = 10; i >= 0 && (bpb_lbl[i] == ' ' || bpb_lbl[i] == '\0'); i--) {
+            bpb_lbl[i] = '\0';
         }
-        bool found = false;
-        const struct mbr_part *parts = (const struct mbr_part *)(mbr + 446);
-        for (int i = 0; i < 4; i++) {
-            if ((parts[i].type == 0x0Bu || parts[i].type == 0x0Cu) && parts[i].lba_start > 0) {
-                if (try_parse_bpb((uint64_t)parts[i].lba_start, &g_fs)) {
-                    found = true;
+
+        bool found_root_lbl = false;
+        uint64_t root_lba = cluster_to_lba(fs, fs->root_cluster);
+        for (uint32_t s = 0; s < fs->sectors_per_cluster && !found_root_lbl; s++) {
+            uint8_t rsec[512];
+            if (!ata_read_drive(drive_idx, root_lba + s, 1, rsec)) {
+                break;
+            }
+            for (uint32_t off = 0; off < 512u; off += 32u) {
+                const struct fat32_dirent *de = (const struct fat32_dirent *)(rsec + off);
+                if (de->name[0] == 0x00u) {
+                    s = fs->sectors_per_cluster;
+                    break;
+                }
+                if (de->name[0] == 0xE5u || de->attr == ATTR_LFN) {
+                    continue;
+                }
+                if (de->attr & ATTR_VOLUME_ID) {
+                    memcpy(out_label, de->name, 11);
+                    out_label[11] = '\0';
+                    for (int i = 10; i >= 0 && (out_label[i] == ' ' || out_label[i] == '\0'); i--) {
+                        out_label[i] = '\0';
+                    }
+                    found_root_lbl = true;
                     break;
                 }
             }
         }
-        if (!found) {
-            return NULL;
+        if (!found_root_lbl && bpb_lbl[0] != '\0' && strcasecmp_ascii(bpb_lbl, "NO NAME") != 0) {
+            strcpy(out_label, bpb_lbl);
         }
+    }
+    return true;
+}
+
+static bool fat32_probe_drive_label(int drive_idx, struct fat32_fs *fs, char out_label[12]) {
+    if (try_parse_bpb_drive(drive_idx, 0, fs, out_label)) {
+        return true;
+    }
+    uint8_t mbr[512];
+    if (!ata_read_drive(drive_idx, 0, 1, mbr) || mbr[510] != 0x55u || mbr[511] != 0xAAu) {
+        if (out_label) out_label[0] = '\0';
+        return false;
+    }
+    const struct mbr_part *parts = (const struct mbr_part *)(mbr + 446);
+    for (int i = 0; i < 4; i++) {
+        if ((parts[i].type == 0x0Bu || parts[i].type == 0x0Cu) && parts[i].lba_start > 0) {
+            if (try_parse_bpb_drive(drive_idx, (uint64_t)parts[i].lba_start, fs, out_label)) {
+                return true;
+            }
+        }
+    }
+    if (out_label) out_label[0] = '\0';
+    return false;
+}
+
+void *fat32_mount(void) {
+    int count = ata_drive_count();
+    if (count <= 0) {
+        return NULL;
+    }
+
+    int chosen = -1;
+    struct fat32_fs cand;
+    for (int idx = 0; idx < count; idx++) {
+        char label[12];
+        memset(label, 0, sizeof(label));
+        if (!fat32_probe_drive_label(idx, &cand, label)) {
+            struct ata_drive_info di;
+            (void)ata_get_drive(idx, &di);
+            ata_set_drive_label(idx, "non-FAT32", false);
+            kprintf("[SAFE] Skipping ATA drive %d (%s): not a FAT32 volume (left untouched)\n",
+                    idx, di.model[0] ? di.model : "ATA-HDD");
+            continue;
+        }
+        if (strcasecmp_ascii(label, "BRUNOS64") == 0) {
+            ata_set_drive_label(idx, label, true);
+            chosen = idx;
+            g_fs = cand;
+            kprintf("[OK] Verified FAT32 volume label '%s' on ATA drive %d (enabling RW)\n",
+                    label, idx);
+            break;
+        } else {
+            struct ata_drive_info di;
+            (void)ata_get_drive(idx, &di);
+            ata_set_drive_label(idx, label[0] ? label : "UNLABELED", false);
+            kprintf("[SAFE] Skipping ATA drive %d (%s, label='%s'): not labeled BRUNOS64 (left untouched)\n",
+                    idx, di.model[0] ? di.model : "ATA-HDD",
+                    label[0] ? label : "<none>");
+        }
+    }
+
+    if (chosen < 0) {
+        return NULL;
+    }
+
+    /* Unlock writes ONLY on the verified BRUNOS64 drive. */
+    if (!ata_select_rw_drive(chosen)) {
+        return NULL;
     }
 
     /* Compute exact free cluster count & first free hint in fast 64-sector chunks. */

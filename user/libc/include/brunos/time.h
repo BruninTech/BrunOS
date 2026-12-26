@@ -1,5 +1,5 @@
-#ifndef BRUNOS_USER_TIME_H
-#define BRUNOS_USER_TIME_H
+#ifndef BRUNOS_USER_BRUNOS_TIME_H
+#define BRUNOS_USER_BRUNOS_TIME_H
 
 #include <stdint.h>
 

@@ -91,27 +91,26 @@ void ac97_init(void) {
 
     uint16_t nam = (uint16_t)(dev.bar[0] & ~0x3u);
     uint16_t nabm = (uint16_t)(dev.bar[1] & ~0x3u);
-    if (nam == 0 || nabm == 0) {
-        kprintf("[WARN] AC97 found with invalid BARs (BAR0=0x%x BAR1=0x%x)\n",
+    if ((dev.bar[0] & 1u) == 0 || (dev.bar[1] & 1u) == 0 || nam == 0 || nabm == 0) {
+        kprintf("[WARN] AC97 found with invalid I/O BARs (BAR0=0x%x BAR1=0x%x)\n",
                 dev.bar[0], dev.bar[1]);
         return;
     }
 
     pci_enable_io_busmaster(&dev);
 
-    /* Cold reset AC97 link */
+    /* Cold reset AC97 link with pre-sti-safe bounded polling (~100 ms max). */
     outl((uint16_t)(nabm + NABM_GLOB_CNT), GLOB_CNT_COLD_RST);
-    uint64_t t0 = pit_uptime_ms();
     bool ready = false;
-    while ((pit_uptime_ms() - t0) < 100ULL) {
+    for (uint32_t ms = 0; ms < 100u; ms++) {
         if (inl((uint16_t)(nabm + NABM_GLOB_STA)) & GLOB_STA_PRI_RDY) {
             ready = true;
             break;
         }
-        io_wait();
+        pit_delay_ms_poll(1u);
     }
     if (!ready) {
-        kprintf("[WARN] AC97 primary codec not ready after cold reset\n");
+        kprintf("[WARN] AC97 primary codec not ready after cold reset (timed out)\n");
         return;
     }
 
@@ -133,9 +132,9 @@ void ac97_init(void) {
         }
     }
 
-    /* Allocate BDL (1 page) + 32 DMA buffers (1 page each = 4096 B = 1024 stereo frames). */
+    /* Allocate BDL (1 page) + 32 DMA buffers strictly below 4 GiB physical (32-bit BDL addr). */
     uint64_t hhdm = pmm_hhdm_offset();
-    g_bdl_phys = pmm_alloc_page_zeroed();
+    g_bdl_phys = pmm_alloc_page_low32_zeroed();
     if (g_bdl_phys == 0 || g_bdl_phys > 0xFFFFFFFFULL) {
         if (g_bdl_phys != 0) pmm_free_page(g_bdl_phys);
         g_bdl_phys = 0;
@@ -145,7 +144,7 @@ void ac97_init(void) {
     g_bdl = (struct ac97_bdl_entry *)(uintptr_t)(hhdm + g_bdl_phys);
 
     for (uint32_t i = 0; i < AC97_BDL_ENTRIES; i++) {
-        uint64_t p = pmm_alloc_page_zeroed();
+        uint64_t p = pmm_alloc_page_low32_zeroed();
         if (p == 0 || p > 0xFFFFFFFFULL) {
             if (p != 0) pmm_free_page(p);
             for (uint32_t j = 0; j < i; j++) {
@@ -166,12 +165,27 @@ void ac97_init(void) {
         g_bdl[i].flags = AC97_BDL_IOC;
     }
 
-    /* Reset PCM Out channel */
+    /* Reset PCM Out channel with bounded pre-sti-safe timeout (~50 ms max). */
     outb((uint16_t)(nabm + NABM_PO_CR), PO_CR_RR);
-    t0 = pit_uptime_ms();
-    while ((inb((uint16_t)(nabm + NABM_PO_CR)) & PO_CR_RR) != 0 &&
-           (pit_uptime_ms() - t0) < 50ULL) {
-        io_wait();
+    bool rr_done = false;
+    for (uint32_t ms = 0; ms < 50u; ms++) {
+        if ((inb((uint16_t)(nabm + NABM_PO_CR)) & PO_CR_RR) == 0) {
+            rr_done = true;
+            break;
+        }
+        pit_delay_ms_poll(1u);
+    }
+    if (!rr_done) {
+        kprintf("[WARN] AC97 PCM Out reset timed out; disabling audio\n");
+        for (uint32_t j = 0; j < AC97_BDL_ENTRIES; j++) {
+            pmm_free_page(g_buf_phys[j]);
+            g_buf_phys[j] = 0;
+            g_buf_virt[j] = NULL;
+        }
+        pmm_free_page(g_bdl_phys);
+        g_bdl_phys = 0;
+        g_bdl = NULL;
+        return;
     }
     outw((uint16_t)(nabm + NABM_PO_SR), PO_SR_MASK);
     outl((uint16_t)(nabm + NABM_PO_BDBAR), (uint32_t)g_bdl_phys);

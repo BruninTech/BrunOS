@@ -4,8 +4,8 @@
 #include "drivers/fb.h"
 #include "lib/font8x16.h"
 
-#define CONSOLE_MAX_ROWS 64u
-#define CONSOLE_MAX_COLS 160u
+#define CONSOLE_MAX_ROWS 128u
+#define CONSOLE_MAX_COLS 240u
 #define CSI_MAX_PARAMS   8u
 
 struct console_cell {
