@@ -7,6 +7,7 @@
 #include "audio/mixer.h"
 #include "drivers/fb.h"
 #include "drivers/keyboard.h"
+#include "drivers/mouse.h"
 #include "drivers/pit.h"
 #include "drivers/rtc.h"
 #include "drivers/serial.h"
@@ -25,6 +26,7 @@
 #include "uapi/gui.h"
 #include "uapi/syscall.h"
 #include "uapi/hwinfo.h"
+#include "uapi/input_diag.h"
 #include "uapi/sysinfo.h"
 #include "uapi/time.h"
 
@@ -802,6 +804,27 @@ int64_t syscall_dispatch(struct syscall_frame *frame) {
                 hwinfo_collect(khw);
                 memcpy(user_hw, khw, sizeof(*khw));
                 kfree(khw);
+                ret = 0;
+            }
+        }
+        break;
+    }
+    case SYS_INPUT_DIAG: {
+        struct vmm_space *space = thread_current_space();
+        struct brunos_input_diag *user_id = (struct brunos_input_diag *)(uintptr_t)arg1;
+        if (!vmm_validate_user_range(space, user_id, sizeof(*user_id), true)) {
+            ret = -BRUNOS_EFAULT;
+        } else {
+            struct brunos_input_diag *kid = (struct brunos_input_diag *)kmalloc(sizeof(*kid));
+            if (kid == NULL) {
+                ret = -BRUNOS_ENOMEM;
+            } else {
+                if (arg2 != 0) {
+                    mouse_reset_diag();
+                }
+                mouse_get_diag(kid);
+                memcpy(user_id, kid, sizeof(*kid));
+                kfree(kid);
                 ret = 0;
             }
         }

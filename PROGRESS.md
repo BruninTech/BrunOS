@@ -1,7 +1,8 @@
 # BrunOS 64 — Progress
 
 ## Current Status
-- **All 12 milestones complete and verified!** (**Milestone 12: DOOM** booted, played, saved, loaded, and verified under KVM `-accel kvm -cpu host`, 512 MB RAM; plus persistent storage, desktop switching, wallpapers, nested `brunsh` bugfix, and full AC97 sound subsystem. Full `make test` passed across all 9 suites.)
+- **Task 1 (Real Hardware Fixes) complete and verified!** PS/2 touchpad driver hardened (strict AUX routing, OBF drain loop, inter-byte gap resync, overflow discard, `-256` sanity guard, `0xAA 0x00` BAT reset detection + async re-enable, 3B/4B IntelliMouse device ID detection), logical CPU count fixed (Intel `0x1F`/`0x0B`, AMD `0x80000008`, generic fallback), CPU clock calibration added (CPUID `0x16` / PIT ch2 TSC / brand string), and Input Diagnostics screen + GUI app added (`mode=inputdiag`, `inputdiag.elf`). All 11/11 existing suites + `scripts/test_hw_fixes.sh` pass.
+- **All 12 milestones complete and verified!** (**Milestone 12: DOOM** booted, played, saved, loaded, and verified under KVM `-accel kvm -cpu host`, 512 MB RAM; plus persistent storage, desktop switching, wallpapers, nested `brunsh` bugfix, and full AC97 sound subsystem.)
 - Boots straight into the **BrunOS 64 GUI desktop** by default (`mode=gui`) with desktop icons and Start Menu entries for **Terminal**, **File Manager**, **Text Editor**, **About BrunOS**, **DOOM**, and **Music Player**. `brunsh` is reachable via **Terminal**, **Start Menu → `Switch to brunsh`** (`Alt+F1`), or boot entry 2 (`mode=shell`). Self-tests + PS/2 input dashboard live under boot entry 3 (`mode=test`).
 
 ## Working

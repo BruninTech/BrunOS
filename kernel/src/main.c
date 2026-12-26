@@ -97,10 +97,11 @@ __attribute__((used, section(".limine_requests_end")))
 static volatile uint64_t limine_requests_end_marker[] = LIMINE_REQUESTS_END_MARKER;
 
 enum boot_mode {
-    BOOT_MODE_GUI    = 0,
-    BOOT_MODE_SHELL  = 1,
-    BOOT_MODE_TEST   = 2,
-    BOOT_MODE_HWINFO = 3
+    BOOT_MODE_GUI       = 0,
+    BOOT_MODE_SHELL     = 1,
+    BOOT_MODE_TEST      = 2,
+    BOOT_MODE_HWINFO    = 3,
+    BOOT_MODE_INPUTDIAG = 4
 };
 
 static enum boot_mode g_boot_mode = BOOT_MODE_GUI;
@@ -770,6 +771,7 @@ static bool run_shell_mode(void) {
                 halt_forever();
             }
         }
+        ps2_poll_service();
         tty_poll_input();
         if (tty_consume_layout_changed()) {
             draw_shell_header();
@@ -939,9 +941,189 @@ static void run_hwinfo_mode(void) {
     }
 }
 
+static void draw_inputdiag_screen(const struct brunos_input_diag *d) {
+    uint64_t w = fb_width();
+    uint64_t h = fb_height();
+    uint32_t bg     = fb_pack_rgb(0x0B, 0x12, 0x20);
+    uint32_t bar    = fb_pack_rgb(0x00, 0x78, 0xD7);
+    uint32_t acc    = fb_pack_rgb(0x38, 0xBD, 0xF8);
+    uint32_t card   = fb_pack_rgb(0x16, 0x20, 0x32);
+    uint32_t rowalt = fb_pack_rgb(0x1E, 0x29, 0x3B);
+    uint32_t white  = fb_pack_rgb(0xFF, 0xFF, 0xFF);
+    uint32_t fg     = fb_pack_rgb(0xE5, 0xE7, 0xEB);
+    uint32_t muted  = fb_pack_rgb(0x94, 0xA3, 0xB8);
+    uint32_t ok     = fb_pack_rgb(0x4A, 0xDE, 0x80);
+    uint32_t warn   = fb_pack_rgb(0xFB, 0xBF, 0x24);
+    uint32_t err    = fb_pack_rgb(0xF8, 0x71, 0x71);
+
+    fb_clear(bg);
+    fb_fill_rect(0, 0, w, 44, bar);
+    fb_fill_rect(0, 42, w, 2, acc);
+    fb_draw_string(20, 13, "BrunOS 64  |  Input Diagnostics (PS/2 Raw Packets & Errors)", white, bar);
+
+    char line[160];
+    uint64_t y = 56;
+    ksnprintf(line, sizeof(line),
+              "PS/2: CTRL=%s KBD=%s MOUSE=%s (id=0x%02x, %uB pkt, cyc=%u)  |  USB: KBD=%u MOUSE=%u",
+              d->ps2_ctrl ? "OK" : "NO",
+              d->ps2_kbd ? "OK" : "LEG",
+              d->ps2_mouse ? "OK" : "NO",
+              d->mouse_id, d->pkt_size, d->cycle,
+              d->usb_kbd_count, d->usb_mouse_count);
+    fb_draw_string(20, y, line, white, bg); y += 20;
+
+    ksnprintf(line, sizeof(line),
+              "Cursor: (%d, %d)   Buttons: [%c %c %c]   Layout: %s",
+              d->mouse_x, d->mouse_y,
+              (d->buttons & MOUSE_BTN_LEFT) ? 'L' : '-',
+              (d->buttons & MOUSE_BTN_MIDDLE) ? 'M' : '-',
+              (d->buttons & MOUSE_BTN_RIGHT) ? 'R' : '-',
+              kbd_layout_name(kbd_get_layout()));
+    fb_draw_string(20, y, line, acc, bg); y += 24;
+
+    /* Error & Traffic Counter Card */
+    uint64_t cw = (w > 40) ? (w - 40) : w;
+    fb_fill_rect(20, y, cw, 62, card);
+    fb_fill_rect(20, y, cw, 2, acc);
+    ksnprintf(line, sizeof(line),
+              "Bytes: %-8lu  Valid Pkts: %-8lu  Resyncs: %-6lu  Overflows: %-6lu",
+              d->total_bytes, d->total_packets, d->resync_count, d->overflow_count);
+    fb_draw_string(30, y + 12, line,
+                   (d->resync_count || d->overflow_count) ? warn : ok, card);
+
+    ksnprintf(line, sizeof(line),
+              "Status Err: %-5lu  Non-AUX: %-6lu  BAT Resets: %-4lu  ACK Disc: %-5lu  Drops: %-5lu",
+              d->status_err_count, d->non_aux_count, d->bat_reset_count,
+              d->ack_discard_count, d->queue_drop_count);
+    fb_draw_string(30, y + 34, line,
+                   (d->status_err_count || d->non_aux_count || d->bat_reset_count || d->queue_drop_count) ? err : fg,
+                   card);
+    y += 76;
+
+    fb_draw_string(20, y, "Recent Raw Packets (newest first):", acc, bg); y += 20;
+    fb_fill_rect(20, y, cw, 20, bar);
+    fb_draw_string(28, y + 2, "TIME(ms)   RAW BYTES        FLAGS     DX     DY     STATUS", white, bar);
+    y += 20;
+
+    uint32_t max_rows = (h > y + 42) ? (uint32_t)((h - y - 42) / 18) : 0;
+    if (d->pkt_count == 0) {
+        fb_fill_rect(20, y, cw, 22, card);
+        fb_draw_string(28, y + 3, "(No mouse packets received yet -- move touchpad or mouse)", muted, card);
+    } else {
+        uint32_t shown = 0;
+        for (int i = (int)d->pkt_count - 1; i >= 0 && shown < max_rows; i--, shown++) {
+            const struct brunos_raw_pkt *p = &d->pkts[i];
+            uint32_t rbg = (shown & 1u) ? rowalt : card;
+            fb_fill_rect(20, y, cw, 18, rbg);
+
+            char hexbuf[20];
+            if (p->len >= 4) {
+                ksnprintf(hexbuf, sizeof(hexbuf), "%02X %02X %02X %02X",
+                          p->bytes[0], p->bytes[1], p->bytes[2], p->bytes[3]);
+            } else if (p->len == 3) {
+                ksnprintf(hexbuf, sizeof(hexbuf), "%02X %02X %02X   ",
+                          p->bytes[0], p->bytes[1], p->bytes[2]);
+            } else if (p->len == 2) {
+                ksnprintf(hexbuf, sizeof(hexbuf), "%02X %02X      ",
+                          p->bytes[0], p->bytes[1]);
+            } else {
+                ksnprintf(hexbuf, sizeof(hexbuf), "%02X         ", p->bytes[0]);
+            }
+
+            const char *st = "OK";
+            uint32_t scol = ok;
+            if (p->err_flags & INPUT_PKT_ERR_USB)      { st = "USB";      scol = acc; }
+            else if (p->err_flags & INPUT_PKT_ERR_BAT) { st = "BAT_RST";  scol = err; }
+            else if (p->err_flags & INPUT_PKT_ERR_STATUS)   { st = "STAT_ERR"; scol = err; }
+            else if (p->err_flags & INPUT_PKT_ERR_OVERFLOW) { st = "OVERFLOW"; scol = warn; }
+            else if (p->err_flags & INPUT_PKT_ERR_SANITY)   { st = "SANITY";   scol = warn; }
+            else if (p->err_flags & INPUT_PKT_ERR_RESYNC)   { st = "RESYNC";   scol = warn; }
+            else if (p->err_flags & INPUT_PKT_ERR_ACK)      { st = "ACK_DROP"; scol = muted; }
+
+            uint8_t b0 = p->bytes[0];
+            char fl[10];
+            fl[0] = (b0 & 0x80u) ? 'Y' : '.';
+            fl[1] = (b0 & 0x40u) ? 'X' : '.';
+            fl[2] = (b0 & 0x20u) ? 'y' : '.';
+            fl[3] = (b0 & 0x10u) ? 'x' : '.';
+            fl[4] = (b0 & 0x08u) ? '1' : '0';
+            fl[5] = (b0 & 0x04u) ? 'M' : '.';
+            fl[6] = (b0 & 0x02u) ? 'R' : '.';
+            fl[7] = (b0 & 0x01u) ? 'L' : '.';
+            fl[8] = '\0';
+
+            ksnprintf(line, sizeof(line), "%8lu   %-14s   %s  %5d  %5d   %s",
+                      p->ts_ms, hexbuf, fl, (int)p->dx, (int)p->dy, st);
+            fb_draw_string(28, y + 1, line, p->valid ? fg : scol, rbg);
+            y += 18;
+        }
+    }
+
+    fb_fill_rect(0, h - 30, w, 30, bar);
+    fb_draw_string(20, h - 22, "Keys: [C] Clear Counters   [D] Desktop   [Enter/Esc] Shell   [R] Reboot", white, bar);
+}
+
+static void run_inputdiag_mode(void) {
+    tty_set_screen_enabled(false);
+    console_disable();
+
+    static struct brunos_input_diag diag;
+    mouse_get_diag(&diag);
+    draw_inputdiag_screen(&diag);
+    kprintf("[INPUTDIAG] Screen ready\n");
+
+    uint64_t last_bytes = diag.total_bytes;
+    uint64_t last_pkts = diag.total_packets;
+    uint64_t last_errs = diag.resync_count + diag.overflow_count + diag.status_err_count +
+                         diag.non_aux_count + diag.bat_reset_count + diag.ack_discard_count;
+    uint64_t last_refresh = pit_uptime_ms();
+
+    for (;;) {
+        ps2_poll_service();
+        bool force = false;
+        struct key_event kev;
+        while (kbd_pop_event(&kev)) {
+            if (!kev.pressed) continue;
+            if (kev.ch == 'c' || kev.ch == 'C') {
+                mouse_reset_diag();
+                force = true;
+            } else if (kev.keycode == KEY_ENTER || kev.keycode == KEY_ESC) {
+                if (run_shell_mode()) {
+                    run_gui_mode();
+                }
+                return;
+            } else if (kev.ch == 'd' || kev.ch == 'D') {
+                run_gui_mode();
+                return;
+            } else if (kev.ch == 'r' || kev.ch == 'R') {
+                do_reboot_hw();
+            }
+        }
+
+        uint64_t now = pit_uptime_ms();
+        if (force || (now - last_refresh) >= 60ULL) {
+            mouse_get_diag(&diag);
+            uint64_t errs = diag.resync_count + diag.overflow_count + diag.status_err_count +
+                            diag.non_aux_count + diag.bat_reset_count + diag.ack_discard_count;
+            if (force || diag.total_bytes != last_bytes || diag.total_packets != last_pkts || errs != last_errs) {
+                last_bytes = diag.total_bytes;
+                last_pkts = diag.total_packets;
+                last_errs = errs;
+                draw_inputdiag_screen(&diag);
+            }
+            last_refresh = now;
+        }
+        thread_sleep_ms(20);
+    }
+}
+
 static void init_thread(void *arg) {
     (void)arg;
 
+    if (g_boot_mode == BOOT_MODE_INPUTDIAG) {
+        run_inputdiag_mode();
+        return;
+    }
     if (g_boot_mode == BOOT_MODE_HWINFO) {
         run_hwinfo_mode();
         return;
@@ -1036,7 +1218,9 @@ void kmain(void) {
     kprintf("HHDM offset  : 0x%016lx\n", hhdm_request.response->offset);
 
     const char *cmdline = (cmdline_request.response != NULL) ? cmdline_request.response->cmdline : NULL;
-    if (cmdline_has_token(cmdline, "mode=hwinfo")) {
+    if (cmdline_has_token(cmdline, "mode=inputdiag")) {
+        g_boot_mode = BOOT_MODE_INPUTDIAG;
+    } else if (cmdline_has_token(cmdline, "mode=hwinfo")) {
         g_boot_mode = BOOT_MODE_HWINFO;
     } else if (cmdline_has_token(cmdline, "mode=test")) {
         g_boot_mode = BOOT_MODE_TEST;
@@ -1053,9 +1237,10 @@ void kmain(void) {
     hwinfo_set_boot_flags(g_safe_mode, g_disable_disk, g_disable_audio);
     gui_set_safe_mode(g_safe_mode);
 
-    const char *mode_name = (g_boot_mode == BOOT_MODE_HWINFO) ? "hwinfo" :
+    const char *mode_name = (g_boot_mode == BOOT_MODE_INPUTDIAG) ? "inputdiag" :
+                            (g_boot_mode == BOOT_MODE_HWINFO ? "hwinfo" :
                             (g_boot_mode == BOOT_MODE_TEST ? "test" :
-                            (g_boot_mode == BOOT_MODE_SHELL ? "shell" : "gui"));
+                            (g_boot_mode == BOOT_MODE_SHELL ? "shell" : "gui")));
     kprintf("Boot mode    : %s (cmdline: %s)\n", mode_name, cmdline ? cmdline : "<none>");
     if (g_safe_mode) {
         kprintf("[SAFE] Safe mode active: disk & audio probing disabled\n");

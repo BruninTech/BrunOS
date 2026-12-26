@@ -5,6 +5,7 @@
 
 #define HWINFO_MAX_ATA 4u
 #define HWINFO_MAX_PCI 64u
+#define HWINFO_MAX_FS  4u
 
 #define HW_FEAT_FPU     (1u << 0)
 #define HW_FEAT_TSC     (1u << 1)
@@ -40,7 +41,16 @@ struct brunos_ata_entry {
     char     label[12];
 };
 
+struct brunos_fs_entry {
+    char     mount[16];
+    char     fstype[12];
+    uint32_t reserved;
+    uint64_t total_bytes;
+    uint64_t used_bytes;
+};
+
 struct brunos_hwinfo {
+    /* CPU */
     char     cpu_vendor[16];
     char     cpu_brand[52];
     uint32_t cpu_family;
@@ -48,8 +58,9 @@ struct brunos_hwinfo {
     uint32_t cpu_stepping;
     uint32_t logical_cpus;
     uint32_t cpu_features;
-    uint32_t reserved0;
+    uint32_t cpu_mhz;
 
+    /* Memory */
     uint64_t total_pages;
     uint64_t free_pages;
     uint64_t above_4g_pages;
@@ -57,13 +68,15 @@ struct brunos_hwinfo {
     uint64_t memmap_entries;
     uint64_t page_size;
 
+    /* Display */
     uint64_t fb_width;
     uint64_t fb_height;
     uint64_t fb_pitch;
     uint32_t fb_bpp;
     uint8_t  fb_r_shift, fb_g_shift, fb_b_shift, fb_r_size;
-    uint8_t  fb_g_size, fb_b_size, fb_pat_wc, reserved1;
+    uint8_t  fb_g_size, fb_b_size, fb_pat_wc, gui_active;
 
+    /* Boot flags & Devices */
     uint8_t  safe_mode;
     uint8_t  nodisk;
     uint8_t  noaudio;
@@ -75,6 +88,15 @@ struct brunos_hwinfo {
     uint32_t ac97_rate;
     int32_t  skipped_drives;
     char     disk_status[96];
+
+    char     kernel_version[24];
+    uint32_t usb_xhci_count;
+    uint32_t usb_kbd_count;
+    uint32_t usb_mouse_count;
+    uint32_t usb_msc_count;
+    uint32_t fs_count;
+    uint32_t reserved2;
+    struct brunos_fs_entry fs[HWINFO_MAX_FS];
 
     uint32_t ata_count;
     uint32_t pci_count;

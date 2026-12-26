@@ -7,6 +7,7 @@
 #include "drivers/fb.h"
 #include "drivers/keyboard.h"
 #include "drivers/mouse.h"
+#include "drivers/ps2.h"
 #include "drivers/pit.h"
 #include "drivers/rtc.h"
 #include "drivers/serial.h"
@@ -30,7 +31,7 @@
 #define WALLBUF_KBASE_VA  (KGUI_REGION_BASE + 256ULL * 1024ULL * 1024ULL)
 #define CTX_MENU_W        204
 #define CTX_MENU_ITEM_H   30
-#define CTX_MENU_ITEMS    3
+#define CTX_MENU_ITEMS    4
 #define CTX_MENU_H        (CTX_MENU_ITEMS * CTX_MENU_ITEM_H + 4)
 
 #define TASKBAR_H         38
@@ -499,7 +500,8 @@ static void bb_draw_ctx_menu(struct g_rect clip) {
     static const char *const ctx_labels[CTX_MENU_ITEMS] = {
         "Wallpaper settings",
         "Time & Date settings",
-        "Hardware Info"
+        "Hardware Info",
+        "Input Diagnostics"
     };
     struct g_rect mr = ctx_menu_rect();
     struct g_rect mv;
@@ -1410,6 +1412,8 @@ static void handle_mouse_click_locked(int32_t mx, int32_t my, uint8_t btns,
                 *out_menu_action = 101; /* open Time & Date Settings */
             } else if (item == 2) {
                 *out_menu_action = 102; /* open Hardware Info */
+            } else if (item == 3) {
+                *out_menu_action = 103; /* open Input Diagnostics */
             }
             return;
         }
@@ -1573,6 +1577,8 @@ static void execute_menu_action(int action) {
         (void)process_spawn_path("/initrd/bin/timeset.elf", 0, NULL);
     } else if (action == 102) {
         (void)process_spawn_path("/initrd/bin/hwinfo.elf", 0, NULL);
+    } else if (action == 103) {
+        (void)process_spawn_path("/initrd/bin/inputdiag.elf", 0, NULL);
     } else if (action >= 0 && action < DESKTOP_ICON_CNT) {
         (void)process_spawn_path(g_app_paths[action], 0, NULL);
     } else if (action == 6) {
@@ -1594,6 +1600,7 @@ static void execute_menu_action(int action) {
 }
 
 void gui_step(void) {
+    ps2_poll_service();
     uint64_t kill_pids[GUI_MAX_WINDOWS];
     uint32_t kill_wids[GUI_MAX_WINDOWS];
     uint32_t kill_count = 0;
