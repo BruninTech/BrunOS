@@ -50,6 +50,18 @@ int64_t waitpid(uint64_t pid, int *status_out) {
     return sys_wait(pid, status_out);
 }
 
+int64_t sysinfo(struct brunos_sysinfo *info) {
+    return sys_sysinfo(info);
+}
+
+int64_t reboot(void) {
+    return sys_reboot();
+}
+
+int64_t kill(uint64_t pid, int status) {
+    return sys_kill(pid, status);
+}
+
 uint64_t getpid(void) {
     return sys_getpid();
 }

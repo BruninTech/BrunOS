@@ -12,6 +12,7 @@ struct syscall_frame {
 
 void syscall_init(void);
 void syscall_set_kernel_rsp(uint64_t rsp);
+void syscall_set_bootloader_info(const char *name, const char *version);
 int64_t syscall_dispatch(struct syscall_frame *frame);
 void syscall_kill_bad_return(void) __attribute__((noreturn));
 

@@ -103,7 +103,7 @@ static void pic_irq_dispatch(struct interrupt_frame *frame) {
     pic_send_eoi(irq);
 
     if (irq == 0) {
-        sched_tick();
+        sched_tick((frame->cs & 3u) == 3u);
     }
 }
 

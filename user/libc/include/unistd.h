@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "brunos/fs.h"
+#include "brunos/sysinfo.h"
 
 int64_t open(const char *path, uint32_t flags);
 int64_t read(int fd, void *buf, size_t len);
@@ -17,6 +18,9 @@ int64_t unlink(const char *path);
 int64_t rename(const char *old_path, const char *new_path);
 int64_t spawn(const char *path, const char *const *argv);
 int64_t waitpid(uint64_t pid, int *status_out);
+int64_t sysinfo(struct brunos_sysinfo *info);
+int64_t reboot(void);
+int64_t kill(uint64_t pid, int status);
 
 uint64_t getpid(void);
 void sleep_ms(uint64_t ms);

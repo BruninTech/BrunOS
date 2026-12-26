@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "brunos/fs.h"
+#include "brunos/sysinfo.h"
 
 #define SYS_EXIT      0
 #define SYS_WRITE     1
@@ -23,6 +24,9 @@
 #define SYS_RENAME    15
 #define SYS_SPAWN     16
 #define SYS_WAIT      17
+#define SYS_SYSINFO   18
+#define SYS_REBOOT    19
+#define SYS_KILL      20
 
 #define BRUNOS_ENOENT       2
 #define BRUNOS_ENOEXEC      8
@@ -145,6 +149,18 @@ static inline int64_t sys_spawn(const char *path, const char *const *argv) {
 
 static inline int64_t sys_wait(uint64_t pid, int *status_out) {
     return syscall2(SYS_WAIT, pid, (uint64_t)(uintptr_t)status_out);
+}
+
+static inline int64_t sys_sysinfo(struct brunos_sysinfo *info) {
+    return syscall1(SYS_SYSINFO, (uint64_t)(uintptr_t)info);
+}
+
+static inline int64_t sys_reboot(void) {
+    return syscall0(SYS_REBOOT);
+}
+
+static inline int64_t sys_kill(uint64_t pid, int status) {
+    return syscall2(SYS_KILL, pid, (uint64_t)status);
 }
 
 #endif

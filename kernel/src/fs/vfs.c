@@ -2,6 +2,7 @@
 
 #include "arch/panic.h"
 #include "arch/spinlock.h"
+#include "drivers/tty.h"
 #include "fs/initrd.h"
 #include "fs/ramfs.h"
 #include "lib/kprintf.h"
@@ -238,7 +239,7 @@ static int64_t vfs_open_internal_locked(const char *path, uint32_t flags,
 }
 
 static void vfs_close_file_locked(struct vfs_file *f) {
-    if (f == NULL) {
+    if (f == NULL || f->is_static) {
         return;
     }
     if (f->ops && f->ops->close) {
@@ -248,6 +249,15 @@ static void vfs_close_file_locked(struct vfs_file *f) {
         g_open_files--;
     }
     kfree(f);
+}
+
+void vfs_init_stdio(struct vfs_file **fds) {
+    if (fds == NULL) {
+        return;
+    }
+    fds[0] = tty_stdin_file();
+    fds[1] = tty_stdout_file();
+    fds[2] = tty_stderr_file();
 }
 
 void vfs_init(const struct limine_module_response *mods) {
@@ -328,7 +338,7 @@ int64_t vfs_open(struct vfs_file **fds, const char *path, uint32_t flags) {
 }
 
 int64_t vfs_read(struct vfs_file **fds, int fd, void *buf, size_t len) {
-    if (fds == NULL || fd < 3 || fd >= (int)VFS_MAX_FDS) {
+    if (fds == NULL || fd < 0 || fd >= (int)VFS_MAX_FDS) {
         return -BRUNOS_EBADF;
     }
     if (buf == NULL && len > 0) {
@@ -350,13 +360,18 @@ int64_t vfs_read(struct vfs_file **fds, int fd, void *buf, size_t len) {
         spin_unlock_irqrestore(&g_vfs_lock, irq);
         return -BRUNOS_EBADF;
     }
+    if (f->ops->unlocked_io) {
+        const struct vfs_fs_ops *ops = f->ops;
+        spin_unlock_irqrestore(&g_vfs_lock, irq);
+        return ops->read(f, buf, len);
+    }
     int64_t rc = f->ops->read(f, buf, len);
     spin_unlock_irqrestore(&g_vfs_lock, irq);
     return rc;
 }
 
 int64_t vfs_write(struct vfs_file **fds, int fd, const void *buf, size_t len) {
-    if (fds == NULL || fd < 3 || fd >= (int)VFS_MAX_FDS) {
+    if (fds == NULL || fd < 0 || fd >= (int)VFS_MAX_FDS) {
         return -BRUNOS_EBADF;
     }
     if (buf == NULL && len > 0) {
@@ -381,6 +396,11 @@ int64_t vfs_write(struct vfs_file **fds, int fd, const void *buf, size_t len) {
     if (acc == VFS_O_RDONLY) {
         spin_unlock_irqrestore(&g_vfs_lock, irq);
         return -BRUNOS_EBADF;
+    }
+    if (f->ops->unlocked_io) {
+        const struct vfs_fs_ops *ops = f->ops;
+        spin_unlock_irqrestore(&g_vfs_lock, irq);
+        return ops->write(f, buf, len);
     }
     int64_t rc = f->ops->write(f, buf, len);
     spin_unlock_irqrestore(&g_vfs_lock, irq);

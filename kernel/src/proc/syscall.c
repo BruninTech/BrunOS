@@ -3,8 +3,11 @@
 #include <stddef.h>
 #include "arch/gdt.h"
 #include "arch/io.h"
+#include "drivers/fb.h"
+#include "drivers/keyboard.h"
 #include "drivers/pit.h"
 #include "drivers/serial.h"
+#include "drivers/tty.h"
 #include "fs/vfs.h"
 #include "lib/kprintf.h"
 #include "lib/string.h"
@@ -15,6 +18,7 @@
 #include "proc/sched.h"
 #include "uapi/fs.h"
 #include "uapi/syscall.h"
+#include "uapi/sysinfo.h"
 
 #define IA32_EFER_MSR           0xC0000080u
 #define IA32_STAR_MSR           0xC0000081u
@@ -44,6 +48,7 @@ struct cpu_local {
 extern void syscall_entry(void);
 
 static struct cpu_local g_cpu_local __attribute__((aligned(16)));
+static char g_bootloader_str[32] = "Limine";
 
 void syscall_init(void) {
     g_cpu_local.kernel_rsp = 0;
@@ -63,6 +68,14 @@ void syscall_init(void) {
 
 void syscall_set_kernel_rsp(uint64_t rsp) {
     g_cpu_local.kernel_rsp = rsp;
+}
+
+void syscall_set_bootloader_info(const char *name, const char *version) {
+    if (name == NULL && version == NULL) {
+        return;
+    }
+    ksnprintf(g_bootloader_str, sizeof(g_bootloader_str), "%s %s",
+              name ? name : "Limine", version ? version : "");
 }
 
 void syscall_kill_bad_return(void) {
@@ -160,7 +173,6 @@ static int64_t copy_user_argv(struct vmm_space *space, uint64_t user_argv,
         kargv[count++] = tmp;
     }
 
-    /* Check that the MAX_SPAWN_ARGC-th slot is NULL terminator. */
     uint64_t term_va = user_argv + (uint64_t)MAX_SPAWN_ARGC * sizeof(uint64_t);
     if (term_va < user_argv ||
         !vmm_validate_user_range(space, (const void *)(uintptr_t)term_va,
@@ -179,38 +191,15 @@ static int64_t copy_user_argv(struct vmm_space *space, uint64_t user_argv,
 }
 
 static int64_t sys_write(uint64_t fd, const void *buf, uint64_t len) {
-    if (len == 0) {
-        if (fd == 1 || fd == 2) {
-            return 0;
-        }
-        return vfs_write(thread_current_fds(), (int)fd, buf, 0);
+    if (fd >= VFS_MAX_FDS) {
+        return -BRUNOS_EBADF;
     }
     if (len > SYS_IO_MAX_LEN) {
         return -BRUNOS_EINVAL;
     }
-
-    struct vmm_space *space = thread_current_space();
-    if (!vmm_validate_user_range(space, buf, (size_t)len, false)) {
+    if (len > 0 && !vmm_validate_user_range(thread_current_space(), buf, (size_t)len, false)) {
         return -BRUNOS_EFAULT;
     }
-
-    if (fd == 1 || fd == 2) {
-        char tmp[257];
-        const uint8_t *src = (const uint8_t *)buf;
-        uint64_t remaining = len;
-        while (remaining > 0) {
-            size_t chunk = (remaining > 256u) ? 256u : (size_t)remaining;
-            for (size_t i = 0; i < chunk; i++) {
-                tmp[i] = (char)src[i];
-            }
-            tmp[chunk] = '\0';
-            serial_puts(tmp);
-            src += chunk;
-            remaining -= chunk;
-        }
-        return (int64_t)len;
-    }
-
     return vfs_write(thread_current_fds(), (int)fd, buf, (size_t)len);
 }
 
@@ -224,7 +213,7 @@ static int64_t sys_open(const char *user_path, uint64_t flags) {
 }
 
 static int64_t sys_read(uint64_t fd, void *buf, uint64_t len) {
-    if (fd < 3) {
+    if (fd >= VFS_MAX_FDS) {
         return -BRUNOS_EBADF;
     }
     if (len > SYS_IO_MAX_LEN) {
@@ -345,8 +334,20 @@ static int64_t sys_wait(uint64_t pid, int *user_status) {
         return -BRUNOS_EFAULT;
     }
 
+    bool claimed_fg = false;
+    if (tty_get_fg_pid() == 0 && pid != 0) {
+        tty_set_fg_pid(pid);
+        claimed_fg = true;
+    }
+
     int status = 0;
-    if (!thread_join_status(pid, &status)) {
+    bool ok = thread_join_status(pid, &status);
+
+    if (claimed_fg) {
+        tty_set_fg_pid(0);
+    }
+
+    if (!ok) {
         return -BRUNOS_ECHILD;
     }
     if (user_status != NULL) {
@@ -355,58 +356,149 @@ static int64_t sys_wait(uint64_t pid, int *user_status) {
     return (int64_t)pid;
 }
 
+static int64_t sys_sysinfo(struct brunos_sysinfo *user_info) {
+    struct vmm_space *space = thread_current_space();
+    if (!vmm_validate_user_range(space, user_info, sizeof(*user_info), true)) {
+        return -BRUNOS_EFAULT;
+    }
+
+    struct brunos_sysinfo info;
+    memset(&info, 0, sizeof(info));
+    info.total_pages    = pmm_total_usable_pages();
+    info.free_pages     = pmm_free_page_count();
+    info.page_size      = PAGE_SIZE;
+    info.heap_total     = (uint64_t)heap_total_bytes();
+    info.heap_used      = (uint64_t)heap_used_bytes();
+    info.heap_free      = (uint64_t)heap_free_bytes();
+    info.uptime_ms      = pit_uptime_ms();
+    info.active_threads = sched_active_thread_count();
+    info.fb_width       = fb_width();
+    info.fb_height      = fb_height();
+    info.fb_bpp         = (uint32_t)fb_bpp();
+    info.kbd_layout     = (uint32_t)kbd_get_layout();
+    strncpy(info.bootloader, g_bootloader_str, sizeof(info.bootloader) - 1);
+
+    memcpy(user_info, &info, sizeof(info));
+    return 0;
+}
+
+static int64_t sys_reboot(void) {
+    serial_puts("[SYS] Reboot requested\n");
+    __asm__ volatile("cli");
+
+    /* Try 8042 keyboard controller reset pulse (0xFE). */
+    for (uint32_t i = 0; i < 100000u; i++) {
+        if ((inb(0x64) & 0x02u) == 0) {
+            break;
+        }
+    }
+    outb(0x64, 0xFE);
+    io_wait();
+
+    /* Fallback: PCI reset control register. */
+    outb(0xCF9, 0x06);
+    io_wait();
+
+    /* Final fallback: load zero-limit IDT and trigger triple fault. */
+    struct {
+        uint16_t limit;
+        uint64_t base;
+    } __attribute__((packed)) zero_idt = { 0, 0 };
+    __asm__ volatile("lidt %0; int3" : : "m"(zero_idt));
+
+    for (;;) {
+        __asm__ volatile("cli; hlt");
+    }
+    return 0;
+}
+
+static int64_t sys_kill(uint64_t pid, int status) {
+    if (!thread_kill(pid, status)) {
+        return -BRUNOS_ECHILD;
+    }
+    return 0;
+}
+
 int64_t syscall_dispatch(struct syscall_frame *frame) {
     uint64_t nr   = frame->rax;
     uint64_t arg1 = frame->rdi;
     uint64_t arg2 = frame->rsi;
     uint64_t arg3 = frame->rdx;
+    int64_t ret;
 
     switch (nr) {
     case SYS_EXIT:
         thread_exit_with_status((int)arg1);
         return 0;
     case SYS_WRITE:
-        return sys_write(arg1, (const void *)(uintptr_t)arg2, arg3);
+        ret = sys_write(arg1, (const void *)(uintptr_t)arg2, arg3);
+        break;
     case SYS_YIELD:
         thread_yield();
-        return 0;
+        ret = 0;
+        break;
     case SYS_SLEEP_MS:
         thread_sleep_ms(arg1);
-        return 0;
+        ret = 0;
+        break;
     case SYS_UPTIME_MS:
-        return (int64_t)pit_uptime_ms();
+        ret = (int64_t)pit_uptime_ms();
+        break;
     case SYS_GETPID:
-        return (int64_t)thread_current_id();
+        ret = (int64_t)thread_current_id();
+        break;
     case SYS_SBRK: {
         uint64_t old = thread_sbrk((intptr_t)arg1);
-        if (old == (uint64_t)-1) {
-            return -BRUNOS_ENOMEM;
-        }
-        return (int64_t)old;
+        ret = (old == (uint64_t)-1) ? -BRUNOS_ENOMEM : (int64_t)old;
+        break;
     }
     case SYS_OPEN:
-        return sys_open((const char *)(uintptr_t)arg1, arg2);
+        ret = sys_open((const char *)(uintptr_t)arg1, arg2);
+        break;
     case SYS_READ:
-        return sys_read(arg1, (void *)(uintptr_t)arg2, arg3);
+        ret = sys_read(arg1, (void *)(uintptr_t)arg2, arg3);
+        break;
     case SYS_SEEK:
-        return sys_seek(arg1, (int64_t)arg2, (int)arg3);
+        ret = sys_seek(arg1, (int64_t)arg2, (int)arg3);
+        break;
     case SYS_CLOSE:
-        return sys_close(arg1);
+        ret = sys_close(arg1);
+        break;
     case SYS_STAT:
-        return sys_stat((const char *)(uintptr_t)arg1, (struct vfs_stat *)(uintptr_t)arg2);
+        ret = sys_stat((const char *)(uintptr_t)arg1, (struct vfs_stat *)(uintptr_t)arg2);
+        break;
     case SYS_READDIR:
-        return sys_readdir(arg1, (struct vfs_dirent *)(uintptr_t)arg2);
+        ret = sys_readdir(arg1, (struct vfs_dirent *)(uintptr_t)arg2);
+        break;
     case SYS_MKDIR:
-        return sys_mkdir((const char *)(uintptr_t)arg1);
+        ret = sys_mkdir((const char *)(uintptr_t)arg1);
+        break;
     case SYS_UNLINK:
-        return sys_unlink((const char *)(uintptr_t)arg1);
+        ret = sys_unlink((const char *)(uintptr_t)arg1);
+        break;
     case SYS_RENAME:
-        return sys_rename((const char *)(uintptr_t)arg1, (const char *)(uintptr_t)arg2);
+        ret = sys_rename((const char *)(uintptr_t)arg1, (const char *)(uintptr_t)arg2);
+        break;
     case SYS_SPAWN:
-        return sys_spawn((const char *)(uintptr_t)arg1, arg2);
+        ret = sys_spawn((const char *)(uintptr_t)arg1, arg2);
+        break;
     case SYS_WAIT:
-        return sys_wait(arg1, (int *)(uintptr_t)arg2);
+        ret = sys_wait(arg1, (int *)(uintptr_t)arg2);
+        break;
+    case SYS_SYSINFO:
+        ret = sys_sysinfo((struct brunos_sysinfo *)(uintptr_t)arg1);
+        break;
+    case SYS_REBOOT:
+        ret = sys_reboot();
+        break;
+    case SYS_KILL:
+        ret = sys_kill(arg1, (int)arg2);
+        break;
     default:
-        return -BRUNOS_ENOSYS;
+        ret = -BRUNOS_ENOSYS;
+        break;
     }
+
+    thread_exit_if_killed();
+    return ret;
 }

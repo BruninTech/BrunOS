@@ -33,13 +33,16 @@ void thread_exit(void) __attribute__((noreturn));
 void thread_exit_with_status(int status) __attribute__((noreturn));
 bool thread_join(uint64_t tid);
 bool thread_join_status(uint64_t tid, int *out_status);
+bool thread_kill(uint64_t tid, int status);
+bool thread_current_killed(void);
+void thread_exit_if_killed(void);
 
 struct vmm_space *thread_current_space(void);
 struct vfs_file **thread_current_fds(void);
 uint64_t thread_sbrk(intptr_t increment);
 
 void sched_reap_zombies(void);
-void sched_tick(void);
+void sched_tick(bool from_user);
 
 uint64_t thread_current_id(void);
 const char *thread_current_name(void);

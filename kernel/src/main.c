@@ -14,6 +14,7 @@
 #include "drivers/pit.h"
 #include "drivers/ps2.h"
 #include "drivers/serial.h"
+#include "drivers/tty.h"
 #include "fs/vfs.h"
 #include "lib/font8x16.h"
 #include "lib/kprintf.h"
@@ -22,6 +23,7 @@
 #include "mm/mm_test.h"
 #include "mm/pmm.h"
 #include "mm/vmm.h"
+#include "proc/elf.h"
 #include "proc/sched.h"
 #include "proc/sched_test.h"
 #include "proc/syscall.h"
@@ -76,8 +78,33 @@ static volatile struct limine_module_request module_request = {
     .response = NULL
 };
 
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_executable_cmdline_request cmdline_request = {
+    .id = LIMINE_EXECUTABLE_CMDLINE_REQUEST_ID,
+    .revision = 0,
+    .response = NULL
+};
+
 __attribute__((used, section(".limine_requests_end")))
 static volatile uint64_t limine_requests_end_marker[] = LIMINE_REQUESTS_END_MARKER;
+
+static bool g_test_mode = false;
+
+static bool cmdline_has_token(const char *cmdline, const char *needle) {
+    if (cmdline == NULL || needle == NULL) {
+        return false;
+    }
+    size_t nlen = strlen(needle);
+    if (nlen == 0) {
+        return false;
+    }
+    for (const char *p = cmdline; *p != '\0'; p++) {
+        if (strncmp(p, needle, nlen) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
 
 static void halt_forever(void) {
     for (;;) {
@@ -655,9 +682,68 @@ static void handle_mouse_event(const struct mouse_event *ev) {
     cursor_show();
 }
 
+static void draw_shell_header(void) {
+    uint64_t w = fb_width();
+    uint32_t bar_bg     = fb_pack_rgb(0x00, 0x78, 0xD7);
+    uint32_t bar_accent = fb_pack_rgb(0x00, 0xA4, 0xEF);
+    uint32_t white      = fb_pack_rgb(0xFF, 0xFF, 0xFF);
+    uint32_t tile_tr    = fb_pack_rgb(0xB3, 0xE5, 0xFC);
+    uint32_t tile_bl    = fb_pack_rgb(0x81, 0xD4, 0xFA);
+    uint32_t tile_br    = fb_pack_rgb(0xE1, 0xF5, 0xFE);
+
+    fb_fill_rect(0, 0, w, 44, bar_bg);
+    fb_fill_rect(0, 44, w, 2, bar_accent);
+
+    uint64_t lx = 20;
+    uint64_t ly = 11;
+    fb_fill_rect(lx,      ly,      9, 9, white);
+    fb_fill_rect(lx + 12, ly,      9, 9, tile_tr);
+    fb_fill_rect(lx,      ly + 12, 9, 9, tile_bl);
+    fb_fill_rect(lx + 12, ly + 12, 9, 9, tile_br);
+
+    fb_draw_string(52, 14, "BrunOS 64  |  brunsh", white, bar_bg);
+
+    char badge[40];
+    ksnprintf(badge, sizeof(badge), "[%s]  F2: Layout", kbd_layout_name(kbd_get_layout()));
+    size_t blen = strlen(badge);
+    uint64_t bx = (w > blen * FONT_WIDTH + 20) ? (w - blen * FONT_WIDTH - 20) : 20;
+    fb_draw_string(bx, 14, badge, tile_br, bar_bg);
+}
+
+static void run_shell_mode(void) {
+    uint32_t bg = fb_pack_rgb(0x11, 0x18, 0x27);
+    uint32_t fg = fb_pack_rgb(0xE5, 0xE7, 0xEB);
+
+    fb_clear(bg);
+    draw_shell_header();
+    console_init(16, 60, fg, bg);
+    tty_set_screen_enabled(true);
+
+    serial_puts("[BrunOS 64] Booting into brunsh (Ring 3)\n");
+    int64_t shell_pid = process_spawn_path("/initrd/bin/brunsh.elf", 0, NULL);
+    if (shell_pid < 0) {
+        kprintf("[FATAL] Failed to spawn /initrd/bin/brunsh.elf (%ld)\n", shell_pid);
+        halt_forever();
+    }
+
+    for (;;) {
+        tty_poll_input();
+        if (tty_consume_layout_changed()) {
+            draw_shell_header();
+        }
+        thread_sleep_ms(10);
+    }
+}
+
 static void init_thread(void *arg) {
     (void)arg;
 
+    if (!g_test_mode) {
+        run_shell_mode();
+        return;
+    }
+
+    tty_set_screen_enabled(false);
     sched_run_tests();
     user_run_tests();
 
@@ -723,6 +809,12 @@ void kmain(void) {
             fb_width(), fb_height(), (unsigned)fb_bpp(), fb_pitch(), fb_address());
     kprintf("HHDM offset  : 0x%016lx\n", hhdm_request.response->offset);
 
+    const char *cmdline = (cmdline_request.response != NULL) ? cmdline_request.response->cmdline : NULL;
+    g_test_mode = cmdline_has_token(cmdline, "mode=test");
+    kprintf("Boot mode    : %s (cmdline: %s)\n",
+            g_test_mode ? "test" : "shell",
+            cmdline ? cmdline : "<none>");
+
     gdt_init();
     kprintf("[OK] GDT + TSS loaded (kernel/user descriptors + IST1 for #DF)\n");
     idt_init();
@@ -749,9 +841,12 @@ void kmain(void) {
     kprintf("[OK] Heap ready at 0x%016lx (%lu KiB initial, %lu B free)\n",
             KHEAP_BASE, (uint64_t)(heap_total_bytes() / 1024u), (uint64_t)heap_free_bytes());
 
-    mm_run_stress_tests();
+    if (g_test_mode) {
+        mm_run_stress_tests();
+    }
 
     vfs_init(module_request.response);
+    tty_init();
 
     ps2_init((int32_t)fb_width(), (int32_t)fb_height());
     kprintf("[OK] PS/2 initialized: keyboard=%s (default), mouse=%s (IRQ1 + IRQ12)\n",
@@ -761,6 +856,10 @@ void kmain(void) {
     fpu_init();
     kprintf("[OK] FPU/SSE enabled (OSFXSR + OSXMMEXCPT, clean fxsave template)\n");
     syscall_init();
+    if (bootloader_info_request.response != NULL) {
+        syscall_set_bootloader_info(bootloader_info_request.response->name,
+                                    bootloader_info_request.response->version);
+    }
     kprintf("[OK] SYSCALL/SYSRET enabled (STAR/LSTAR/FMASK + canonical check)\n");
 
     sched_init();

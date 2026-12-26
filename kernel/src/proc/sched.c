@@ -40,6 +40,8 @@ struct thread {
     uint64_t brk_base;
     uint64_t brk_cur;
     struct vfs_file *fds[VFS_MAX_FDS];
+    volatile bool killed;
+    int kill_status;
     int exit_status;
     struct thread *all_next;
     struct thread *ready_next;
@@ -394,6 +396,7 @@ uint64_t thread_create_user(const char *name,
     t->user_argv = user_argv;
     t->brk_base = brk_base;
     t->brk_cur = brk_base;
+    vfs_init_stdio(t->fds);
 
     uint64_t *sp = (uint64_t *)(uintptr_t)t->stack_top;
     *(--sp) = (uint64_t)(uintptr_t)user_thread_trampoline;
@@ -443,7 +446,7 @@ void sched_start(void) {
     context_enter(next->rsp);
 }
 
-void sched_tick(void) {
+void sched_tick(bool from_user) {
     if (!g_started) {
         return;
     }
@@ -478,6 +481,10 @@ void sched_tick(void) {
     }
 
     spin_unlock_irqrestore(&g_sched_lock, flags);
+
+    if (from_user && g_current != NULL && g_current->is_user && g_current->killed) {
+        thread_exit_with_status(g_current->kill_status);
+    }
 }
 
 void thread_yield(void) {
@@ -504,6 +511,39 @@ void thread_sleep_ms(uint64_t ms) {
     g_current->state = THREAD_SLEEPING;
     schedule_locked();
     spin_unlock_irqrestore(&g_sched_lock, flags);
+    thread_exit_if_killed();
+}
+
+bool thread_kill(uint64_t tid, int status) {
+    uint64_t flags = spin_lock_irqsave(&g_sched_lock);
+    bool found = false;
+    struct thread *t = g_all_list;
+    while (t != NULL) {
+        if (t->tid == tid && t->is_user && t->state != THREAD_DEAD) {
+            t->killed = true;
+            t->kill_status = status;
+            if (t->state == THREAD_SLEEPING) {
+                t->state = THREAD_READY;
+                t->wake_ms = 0;
+                ready_push_locked(t);
+            }
+            found = true;
+            break;
+        }
+        t = t->all_next;
+    }
+    spin_unlock_irqrestore(&g_sched_lock, flags);
+    return found;
+}
+
+bool thread_current_killed(void) {
+    return (g_current != NULL && g_current->is_user && g_current->killed);
+}
+
+void thread_exit_if_killed(void) {
+    if (g_current != NULL && g_current->is_user && g_current->killed) {
+        thread_exit_with_status(g_current->kill_status);
+    }
 }
 
 void thread_exit_with_status(int status) {

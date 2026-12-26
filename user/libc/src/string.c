@@ -69,3 +69,39 @@ char *strcpy(char *dst, const char *src) {
     while ((*dst++ = *src++) != '\0') {}
     return orig;
 }
+
+char *strncpy(char *dst, const char *src, size_t n) {
+    size_t i = 0;
+    for (; i < n && src[i] != '\0'; i++) {
+        dst[i] = src[i];
+    }
+    for (; i < n; i++) {
+        dst[i] = '\0';
+    }
+    return dst;
+}
+
+char *strcat(char *dst, const char *src) {
+    char *d = dst;
+    while (*d != '\0') d++;
+    while ((*d++ = *src++) != '\0') {}
+    return dst;
+}
+
+char *strchr(const char *s, int c) {
+    char target = (char)c;
+    for (; *s != '\0'; s++) {
+        if (*s == target) return (char *)s;
+    }
+    return (target == '\0') ? (char *)s : NULL;
+}
+
+char *strrchr(const char *s, int c) {
+    char target = (char)c;
+    const char *last = NULL;
+    for (; *s != '\0'; s++) {
+        if (*s == target) last = s;
+    }
+    if (target == '\0') return (char *)s;
+    return (char *)last;
+}

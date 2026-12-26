@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ISO="build/brunos64.iso"
+ISO="${ISO:-build/brunos64-test.iso}"
 SERIAL_LOG="serial.log"
 MON_SOCK="/tmp/brunos-mon.sock"
 SCREEN_PPM="build/screen.ppm"

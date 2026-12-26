@@ -19,10 +19,12 @@ struct vfs_file {
     uint32_t type;
     uint64_t offset;
     bool readonly;
+    bool is_static;
 };
 
 struct vfs_fs_ops {
     bool readonly;
+    bool unlocked_io;
     int64_t (*open)(void *fs_data, const char *rel_path, uint32_t flags,
                     bool must_be_dir, struct vfs_file *out_file);
     int64_t (*read)(struct vfs_file *file, void *buf, size_t len);
@@ -39,6 +41,7 @@ struct vfs_fs_ops {
 };
 
 void vfs_init(const struct limine_module_response *mods);
+void vfs_init_stdio(struct vfs_file **fds);
 
 int64_t vfs_open(struct vfs_file **fds, const char *path, uint32_t flags);
 int64_t vfs_read(struct vfs_file **fds, int fd, void *buf, size_t len);
