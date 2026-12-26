@@ -6,6 +6,7 @@
 #include "drivers/fb.h"
 #include "drivers/pci.h"
 #include "drivers/ps2.h"
+#include "drivers/usb/usb.h"
 #include "fs/vfs.h"
 #include "gui/compositor.h"
 #include "lib/string.h"
@@ -329,6 +330,8 @@ void hwinfo_collect(struct brunos_hwinfo *out) {
     out->skipped_drives = vfs_skipped_drive_count();
     strncpy(out->disk_status, vfs_disk_status(), sizeof(out->disk_status) - 1);
     strncpy(out->kernel_version, BRUNOS_KERNEL_VERSION, sizeof(out->kernel_version) - 1);
+    usb_get_counts(&out->usb_xhci_count, &out->usb_kbd_count,
+                   &out->usb_mouse_count, &out->usb_msc_count);
     out->fs_count = vfs_get_mount_stats(out->fs, HWINFO_MAX_FS);
 
     int acnt = ata_drive_count();

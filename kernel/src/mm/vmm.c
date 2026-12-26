@@ -480,10 +480,11 @@ void vmm_init(const struct limine_memmap_response *memmap,
     map_range(&g_kernel_space, rodata_s, rodata_e, (rodata_s - k_vbase) + k_pbase, ro_nx);
     map_range(&g_kernel_space, data_s,   data_e,   (data_s - k_vbase)   + k_pbase, rw_nx);
 
-    /* 3. Pre-allocate kernel heap, stack, and GUI PDPTs so all address spaces share them. */
+    /* 3. Pre-allocate kernel heap, stack, GUI, and MMIO PDPTs so all address spaces share them. */
     size_t heap_pml4_idx  = (size_t)((KHEAP_BASE >> 39) & 0x1FFULL);
     size_t stack_pml4_idx = (size_t)((KSTACK_REGION_BASE >> 39) & 0x1FFULL);
     size_t gui_pml4_idx   = (size_t)((KGUI_REGION_BASE >> 39) & 0x1FFULL);
+    size_t mmio_pml4_idx  = (size_t)((KMMIO_REGION_BASE >> 39) & 0x1FFULL);
     uint64_t *k_pml4 = phys_to_table(g_kernel_space.pml4_phys);
     if (get_or_alloc_next_table(k_pml4, heap_pml4_idx, false) == NULL) {
         kernel_panic("VMM init failed: cannot allocate kernel heap PDPT");
@@ -494,9 +495,45 @@ void vmm_init(const struct limine_memmap_response *memmap,
     if (get_or_alloc_next_table(k_pml4, gui_pml4_idx, false) == NULL) {
         kernel_panic("VMM init failed: cannot allocate kernel GUI PDPT");
     }
+    if (get_or_alloc_next_table(k_pml4, mmio_pml4_idx, false) == NULL) {
+        kernel_panic("VMM init failed: cannot allocate kernel MMIO PDPT");
+    }
 
     /* 4. Switch CPU to BrunOS's own page tables. */
     vmm_switch_space(&g_kernel_space);
+}
+
+static uint64_t g_mmio_next_va = KMMIO_REGION_BASE;
+
+void *vmm_map_mmio(uint64_t phys_addr, size_t size) {
+    if (size == 0) {
+        return NULL;
+    }
+    uint64_t p_start = align_down(phys_addr, PAGE_SIZE);
+    uint64_t p_end   = align_up(phys_addr + (uint64_t)size, PAGE_SIZE);
+    if (p_end <= p_start) {
+        return NULL;
+    }
+    uint64_t span = p_end - p_start;
+    uint64_t off  = phys_addr - p_start;
+
+    uint64_t irq = spin_lock_irqsave(&g_vmm_lock);
+    uint64_t v_base = g_mmio_next_va;
+    if (v_base + span < v_base || v_base + span >= KMMIO_REGION_BASE + (512ULL * 1024ULL * 1024ULL * 1024ULL)) {
+        spin_unlock_irqrestore(&g_vmm_lock, irq);
+        return NULL;
+    }
+    g_mmio_next_va += span;
+    spin_unlock_irqrestore(&g_vmm_lock, irq);
+
+    /* Uncacheable (UC) RW NX mapping for hardware MMIO registers. */
+    uint64_t flags = VMM_FLAG_PRESENT | VMM_FLAG_WRITABLE | VMM_FLAG_PCD | VMM_FLAG_PWT | VMM_FLAG_NX;
+    for (uint64_t p = 0; p < span; p += PAGE_SIZE) {
+        if (!vmm_map_page(&g_kernel_space, v_base + p, p_start + p, flags)) {
+            return NULL;
+        }
+    }
+    return (void *)(uintptr_t)(v_base + off);
 }
 
 struct vmm_space *vmm_kernel_space(void) {

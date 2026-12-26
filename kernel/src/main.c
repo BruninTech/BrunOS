@@ -22,6 +22,8 @@
 #include "drivers/rtc.h"
 #include "drivers/serial.h"
 #include "drivers/tty.h"
+#include "drivers/usb/usb.h"
+#include "drivers/usb/xhci.h"
 #include "fs/vfs.h"
 #include "gui/compositor.h"
 #include "lib/font8x16.h"
@@ -109,6 +111,7 @@ static enum boot_mode g_boot_mode = BOOT_MODE_GUI;
 static bool g_safe_mode     = false;
 static bool g_disable_disk  = false;
 static bool g_disable_audio = false;
+static bool g_disable_usb   = false;
 static bool g_verbose_boot  = false;
 
 static bool cmdline_has_token(const char *cmdline, const char *needle) {
@@ -1108,6 +1111,11 @@ static void run_inputdiag_mode(void) {
 static void init_thread(void *arg) {
     (void)arg;
 
+    if (!g_disable_usb && xhci_controller_count() > 0) {
+        usb_enumerate_initial();
+        usb_start_poll_thread();
+    }
+
     if (g_boot_mode == BOOT_MODE_INPUTDIAG) {
         run_inputdiag_mode();
         return;
@@ -1220,6 +1228,7 @@ void kmain(void) {
     g_safe_mode     = cmdline_has_token(cmdline, "safe");
     g_disable_disk  = g_safe_mode || cmdline_has_token(cmdline, "nodisk");
     g_disable_audio = g_safe_mode || cmdline_has_token(cmdline, "noaudio");
+    g_disable_usb   = g_safe_mode || cmdline_has_token(cmdline, "nousb");
     g_verbose_boot  = g_safe_mode || cmdline_has_token(cmdline, "verbose");
 
     hwinfo_set_boot_flags(g_safe_mode, g_disable_disk, g_disable_audio);
@@ -1231,7 +1240,7 @@ void kmain(void) {
                             (g_boot_mode == BOOT_MODE_SHELL ? "shell" : "gui")));
     kprintf("Boot mode    : %s (cmdline: %s)\n", mode_name, cmdline ? cmdline : "<none>");
     if (g_safe_mode) {
-        kprintf("[SAFE] Safe mode active: disk & audio probing disabled\n");
+        kprintf("[SAFE] Safe mode active: disk, audio & USB takeover disabled\n");
     }
 
     gdt_init();
@@ -1282,6 +1291,12 @@ void kmain(void) {
             ps2_kbd_present() ? "ok" : "legacy/timeout",
             kbd_layout_name(kbd_get_layout()),
             ps2_mouse_present() ? "present" : "missing");
+
+    if (g_disable_usb) {
+        kprintf("[INFO] USB xHCI takeover skipped (safe/nousb mode; BIOS legacy preserved)\n");
+    } else {
+        xhci_init();
+    }
 
     if (g_disable_audio) {
         kprintf("[INFO] Audio probing skipped (safe/noaudio mode)\n");

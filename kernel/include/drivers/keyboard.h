@@ -21,6 +21,7 @@ struct key_event {
 
 void kbd_init(void);
 void kbd_handle_scancode(uint8_t raw);
+void kbd_inject_key(uint16_t key, bool pressed, uint8_t raw_code);
 bool kbd_pop_event(struct key_event *out);
 
 void kbd_set_layout(enum kbd_layout layout);

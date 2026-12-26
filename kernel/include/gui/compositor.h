@@ -19,6 +19,7 @@ bool gui_wants_shell(void);
 bool gui_wants_desktop(void);
 void gui_request_desktop(void);
 void gui_set_safe_mode(bool safe);
+void gui_refresh_disk_status(void);
 void gui_notify_time_changed(void);
 void gui_force_unlock(void);
 

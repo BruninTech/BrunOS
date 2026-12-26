@@ -385,29 +385,7 @@ static void kbd_update_modifier(uint16_t key, bool pressed) {
     }
 }
 
-/* Called from IRQ1: no heap allocation, no drawing, no serial I/O. */
-void kbd_handle_scancode(uint8_t raw) {
-    if (g_e1_skip > 0) {
-        g_e1_skip--;
-        return;
-    }
-    if (raw == 0xE1) {
-        /* Pause/Break sends a 6-byte E1 sequence; skip remaining 5 bytes. */
-        g_e1_skip = 5;
-        return;
-    }
-    if (raw == 0xE0) {
-        g_e0_prefix = 1;
-        return;
-    }
-
-    uint8_t ext = g_e0_prefix;
-    g_e0_prefix = 0;
-
-    uint8_t pressed = (raw & 0x80u) ? 0u : 1u;
-    uint8_t sc = (uint8_t)(raw & 0x7Fu);
-
-    uint16_t key = translate_set1(sc, ext);
+static void process_key_event(uint16_t key, uint8_t sc, uint8_t pressed, uint8_t ext) {
     if (key != KEY_NONE) {
         kbd_update_modifier(key, pressed != 0);
     }
@@ -458,6 +436,38 @@ void kbd_handle_scancode(uint8_t raw) {
     }
 
     enqueue_event(key, sc, pressed, ext, mods, ch);
+}
+
+/* Called from IRQ1: no heap allocation, no drawing, no serial I/O. */
+void kbd_handle_scancode(uint8_t raw) {
+    if (g_e1_skip > 0) {
+        g_e1_skip--;
+        return;
+    }
+    if (raw == 0xE1) {
+        /* Pause/Break sends a 6-byte E1 sequence; skip remaining 5 bytes. */
+        g_e1_skip = 5;
+        return;
+    }
+    if (raw == 0xE0) {
+        g_e0_prefix = 1;
+        return;
+    }
+
+    uint8_t ext = g_e0_prefix;
+    g_e0_prefix = 0;
+
+    uint8_t pressed = (raw & 0x80u) ? 0u : 1u;
+    uint8_t sc = (uint8_t)(raw & 0x7Fu);
+
+    uint16_t key = translate_set1(sc, ext);
+    process_key_event(key, sc, pressed, ext);
+}
+
+/* Called from USB HID keyboard driver: shares full modifier & ABNT2/dead-key translation. */
+void kbd_inject_key(uint16_t key, bool pressed, uint8_t raw_code) {
+    if (key == KEY_NONE) return;
+    process_key_event(key, raw_code, pressed ? 1u : 0u, 0u);
 }
 
 bool kbd_pop_event(struct key_event *out) {

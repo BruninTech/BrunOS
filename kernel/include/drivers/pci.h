@@ -30,5 +30,7 @@ int  pci_device_count(void);
 bool pci_get_device(int idx, struct pci_device *out);
 bool pci_find_device(uint16_t vendor_id, uint16_t device_id, struct pci_device *out);
 void pci_enable_io_busmaster(const struct pci_device *dev);
+void pci_enable_mem_busmaster(const struct pci_device *dev);
+uint64_t pci_read_bar64(const struct pci_device *dev, int bar_idx);
 
 #endif

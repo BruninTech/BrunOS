@@ -161,7 +161,7 @@ qemu-system-x86_64 $QEMU_ACCEL -m 512M -cdrom "$GUI_ISO" \
     -monitor "unix:${MON_SOCK},server,nowait" -no-reboot -no-shutdown &
 QEMU_PID=$!
 
-wait_for_log "[SAFE] Skipping ATA drive 0"
+wait_for_log "[SAFE] Skipping ata0"
 wait_for_log "No BRUNOS64 volume found"
 wait_for_log "[BrunOS] Booting into GUI desktop"
 sleep 0.35
@@ -260,8 +260,8 @@ qemu-system-x86_64 $QEMU_ACCEL -m 512M -cdrom "$GUI_ISO" \
     -boot d -display none -serial "file:${SERIAL_LOG}" \
     -monitor "unix:${MON_SOCK},server,nowait" -no-reboot -no-shutdown &
 QEMU_PID=$!
-wait_for_log "[SAFE] Skipping ATA drive 0"
-wait_for_log "Verified FAT32 volume label 'BRUNOS64' on ATA drive 1"
+wait_for_log "[SAFE] Skipping ata0"
+wait_for_log "Verified FAT32 volume label 'BRUNOS64' on ATA ata1"
 wait_for_log "[BrunOS] Booting into GUI desktop"
 cleanup
 FOREIGN_SHA_DUAL="$(sha256sum "$FOREIGN_DISK" | awk '{print $1}')"
@@ -285,7 +285,7 @@ qemu-system-x86_64 $QEMU_ACCEL -m 512M -cdrom "$SAFE_ISO" \
     -boot d -display none -serial "file:${SERIAL_LOG}" \
     -monitor "unix:${MON_SOCK},server,nowait" -no-reboot -no-shutdown &
 QEMU_PID=$!
-wait_for_log "[SAFE] Safe mode active: disk & audio probing disabled"
+wait_for_log "[SAFE] Safe mode active: disk, audio & USB takeover disabled"
 wait_for_log "Disk probing disabled (nodisk/safe mode)"
 wait_for_log "Audio probing skipped (safe/noaudio mode)"
 wait_for_log "[BrunOS] Booting into GUI desktop"
@@ -358,7 +358,7 @@ done
 # ---------------------------------------------------------------------------
 echo "=== Test F: make usb build, hygiene check, and raw HDD/USB boot ==="
 make usb
-BAD_USB=$(xorriso -indev "$USB_IMG" -find / -name 'wall.png' -o -name '*.mp3' -o -name '*.wav' 2>/dev/null | grep -v '^xorriso' | grep -v '^$' || true)
+BAD_USB=$(mdir -/ -i "${USB_IMG}@@1048576" ::/ 2>/dev/null | grep -iE 'wall\.png|\.mp3|\.wav|\.ogg|\.flac' || true)
 if [[ -n "$BAD_USB" ]]; then
     echo "ERROR: Forbidden media found in ${USB_IMG}: ${BAD_USB}" >&2
     exit 1

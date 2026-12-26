@@ -3,10 +3,13 @@
 #include "arch/panic.h"
 #include "arch/spinlock.h"
 #include "drivers/ata.h"
+#include "drivers/blk.h"
+#include "drivers/rtc.h"
 #include "drivers/tty.h"
 #include "fs/fat32.h"
 #include "fs/initrd.h"
 #include "fs/ramfs.h"
+#include "gui/compositor.h"
 #include "lib/kprintf.h"
 #include "lib/string.h"
 #include "mm/heap.h"
@@ -27,6 +30,8 @@ static spinlock_t g_vfs_lock = SPINLOCK_INIT;
 static struct vfs_mount g_mounts[VFS_MAX_MOUNTS];
 static uint64_t g_open_files = 0;
 static bool g_disk_mounted = false;
+static bool g_disable_disk = false;
+static void *g_ramfs_data  = NULL;
 static int g_skipped_drives = 0;
 static char g_disk_status[96] = "RAM only";
 
@@ -339,6 +344,8 @@ void vfs_init(const struct limine_module_response *mods, bool disable_disk) {
     if (ramfs_data == NULL) {
         kernel_panic("vfs_init: failed to create RAMFS");
     }
+    g_ramfs_data = ramfs_data;
+    g_disable_disk = disable_disk;
 
     if (!vfs_mount_register_locked("/", ramfs_ops(), ramfs_data)) {
         kernel_panic("vfs_init: failed to mount RAMFS at /");
@@ -363,6 +370,7 @@ void vfs_init(const struct limine_module_response *mods, bool disable_disk) {
     kprintf("[OK] VFS ready: / (RAMFS rw), /initrd (initrd %lu B + DOOM.WAD %lu B ro)\n",
             (uint64_t)initrd_mod->size, (uint64_t)wad_size);
 
+    blk_init();
     if (disable_disk) {
         strcpy(g_disk_status, "RAM only (disk disabled / safe mode)");
         kprintf("[INFO] Disk probing disabled (nodisk/safe mode); using RAM only\n");
@@ -370,36 +378,72 @@ void vfs_init(const struct limine_module_response *mods, bool disable_disk) {
     }
 
     ata_init();
-    int total_drives = ata_drive_count();
-    if (total_drives > 0) {
-        void *fat_data = fat32_mount();
-        if (fat_data != NULL) {
-            if (ramfs_ops()->mkdir(ramfs_data, "/disk") == 0 &&
-                vfs_mount_register_locked("/disk", fat32_ops(), fat_data)) {
-                g_disk_mounted = true;
-                g_skipped_drives = (total_drives > 1) ? (total_drives - 1) : 0;
-                ksnprintf(g_disk_status, sizeof(g_disk_status),
-                          "/disk (FAT32 BRUNOS64, %lu MiB free)",
-                          fat32_free_bytes(fat_data) / (1024ULL * 1024ULL));
-                kprintf("[OK] Disk mounted at /disk (FAT32 LFN BRUNOS64, %lu MiB total, %lu MiB free)\n",
-                        fat32_total_bytes(fat_data) / (1024ULL * 1024ULL),
-                        fat32_free_bytes(fat_data) / (1024ULL * 1024ULL));
-            } else {
-                g_skipped_drives = total_drives;
-                strcpy(g_disk_status, "RAM only (failed to mount /disk)");
-                kprintf("[WARN] Failed to mount FAT32 disk at /disk\n");
-            }
-        } else {
-            g_skipped_drives = total_drives;
-            ksnprintf(g_disk_status, sizeof(g_disk_status),
-                      "RAM only (no BRUNOS64 disk; %d untouched)", total_drives);
-            kprintf("[SAFE] No BRUNOS64 volume found; %d ATA drive(s) left untouched. Using RAM only.\n",
-                    total_drives);
-        }
-    } else {
-        strcpy(g_disk_status, "RAM only (no ATA disk found)");
-        kprintf("[INFO] No ATA disk found; /disk not mounted (using RAM only)\n");
+    (void)vfs_try_mount_disk();
+}
+
+bool vfs_try_mount_disk(void) {
+    if (g_disable_disk || g_ramfs_data == NULL) {
+        return false;
     }
+    uint64_t irq = spin_lock_irqsave(&g_vfs_lock);
+    if (g_disk_mounted) {
+        spin_unlock_irqrestore(&g_vfs_lock, irq);
+        return true;
+    }
+    spin_unlock_irqrestore(&g_vfs_lock, irq);
+
+    int total_devs = blk_device_count();
+    if (total_devs <= 0) {
+        strcpy(g_disk_status, "RAM only (no ATA/USB disk found)");
+        kprintf("[INFO] No ATA disk found; /disk not mounted (using RAM only)\n");
+        return false;
+    }
+
+    void *fat_data = fat32_mount();
+    if (fat_data == NULL) {
+        g_skipped_drives = total_devs;
+        ksnprintf(g_disk_status, sizeof(g_disk_status),
+                  "RAM only (no BRUNOS64 disk; %d untouched)", total_devs);
+        kprintf("[SAFE] No BRUNOS64 volume found; %d drive(s) left untouched. Using RAM only.\n",
+                total_devs);
+        return false;
+    }
+
+    irq = spin_lock_irqsave(&g_vfs_lock);
+    if (g_disk_mounted) {
+        spin_unlock_irqrestore(&g_vfs_lock, irq);
+        return true;
+    }
+    /* /disk mountpoint may already exist if a previous attempt failed halfway. */
+    struct vfs_stat dummy;
+    if (ramfs_ops()->stat(g_ramfs_data, "/disk", true, &dummy) != 0) {
+        if (ramfs_ops()->mkdir(g_ramfs_data, "/disk") != 0) {
+            spin_unlock_irqrestore(&g_vfs_lock, irq);
+            kprintf("[WARN] Failed to create /disk mountpoint\n");
+            return false;
+        }
+    }
+    if (!vfs_mount_register_locked("/disk", fat32_ops(), fat_data)) {
+        spin_unlock_irqrestore(&g_vfs_lock, irq);
+        strcpy(g_disk_status, "RAM only (failed to mount /disk)");
+        kprintf("[WARN] Failed to register FAT32 mount at /disk\n");
+        return false;
+    }
+    g_disk_mounted = true;
+    g_skipped_drives = (total_devs > 1) ? (total_devs - 1) : 0;
+    ksnprintf(g_disk_status, sizeof(g_disk_status),
+              "/disk (FAT32 BRUNOS64, %lu MiB free)",
+              fat32_free_bytes(fat_data) / (1024ULL * 1024ULL));
+    spin_unlock_irqrestore(&g_vfs_lock, irq);
+
+    kprintf("[OK] Disk mounted at /disk (FAT32 LFN BRUNOS64, %lu MiB total, %lu MiB free)\n",
+            fat32_total_bytes(fat_data) / (1024ULL * 1024ULL),
+            fat32_free_bytes(fat_data) / (1024ULL * 1024ULL));
+    rtc_load_config();
+    if (gui_is_initialized()) {
+        gui_refresh_disk_status();
+    }
+    return true;
 }
 
 bool vfs_disk_mounted(void) {

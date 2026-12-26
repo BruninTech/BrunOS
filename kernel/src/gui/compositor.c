@@ -1947,6 +1947,15 @@ void gui_set_safe_mode(bool safe) {
     g_safe_mode = safe;
 }
 
+void gui_refresh_disk_status(void) {
+    uint64_t irq = spin_lock_irqsave(&g_gui_lock);
+    g_disk_mounted = vfs_disk_mounted();
+    if (g_gui_active) {
+        damage_locked(0, 0, g_sw, g_sh);
+    }
+    spin_unlock_irqrestore(&g_gui_lock, irq);
+}
+
 void gui_notify_time_changed(void) {
     uint64_t irq = spin_lock_irqsave(&g_gui_lock);
     g_last_clock_key = UINT64_MAX;

@@ -115,3 +115,26 @@ void pci_enable_io_busmaster(const struct pci_device *dev) {
     cmd &= (uint16_t)~(1u << 10); /* Clear Interrupt Disable */
     pci_write16(dev->bus, dev->slot, dev->func, 0x04, cmd);
 }
+
+void pci_enable_mem_busmaster(const struct pci_device *dev) {
+    if (dev == 0) return;
+    uint16_t cmd = pci_read16(dev->bus, dev->slot, dev->func, 0x04);
+    cmd |= (1u << 1) | (1u << 2); /* Memory Space + Bus Master */
+    cmd &= (uint16_t)~(1u << 10); /* Clear Interrupt Disable */
+    pci_write16(dev->bus, dev->slot, dev->func, 0x04, cmd);
+}
+
+uint64_t pci_read_bar64(const struct pci_device *dev, int bar_idx) {
+    if (dev == 0 || bar_idx < 0 || bar_idx > 5) return 0;
+    uint32_t lo = dev->bar[bar_idx];
+    if (lo & 1u) {
+        return (uint64_t)(lo & ~0x3u); /* I/O BAR */
+    }
+    uint32_t type = (lo >> 1) & 0x3u;
+    uint64_t addr = (uint64_t)(lo & ~0xFu);
+    if (type == 2u && bar_idx < 5) {
+        uint32_t hi = dev->bar[bar_idx + 1];
+        addr |= ((uint64_t)hi << 32);
+    }
+    return addr;
+}

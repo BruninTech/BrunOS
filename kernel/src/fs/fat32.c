@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "drivers/ata.h"
+#include "drivers/blk.h"
 #include "drivers/rtc.h"
 #include "lib/kprintf.h"
 #include "lib/string.h"
@@ -232,7 +233,7 @@ static void fat32_update_fsinfo(struct fat32_fs *fs) {
     }
     uint8_t sec[512];
     uint64_t lba = fs->part_lba + (uint64_t)fs->fsinfo_sector;
-    if (!ata_read_sectors(lba, 1, sec)) {
+    if (!blk_read_sectors(lba, 1, sec)) {
         return;
     }
     struct fat32_fsinfo *info = (struct fat32_fsinfo *)sec;
@@ -242,7 +243,7 @@ static void fat32_update_fsinfo(struct fat32_fs *fs) {
     }
     info->free_count = fs->free_count;
     info->next_free = fs->next_free_hint;
-    (void)ata_write_sectors_noflush(lba, 1, sec);
+    (void)blk_write_sectors_noflush(lba, 1, sec);
 }
 
 static bool fat_flush_cached_sec(struct fat32_fs *fs) {
@@ -253,7 +254,7 @@ static bool fat_flush_cached_sec(struct fat32_fs *fs) {
         uint64_t lba = fs->part_lba + (uint64_t)fs->fat_start_lba +
                        (uint64_t)f * (uint64_t)fs->fat_size_sectors +
                        (uint64_t)fs->cached_fat_sec;
-        if (!ata_write_sectors_noflush(lba, 1, fs->fat_sec_buf)) {
+        if (!blk_write_sectors_noflush(lba, 1, fs->fat_sec_buf)) {
             fs->fat_sec_valid = false;
             fs->fat_sec_dirty = false;
             return false;
@@ -269,7 +270,7 @@ static void fat_sync_fs(struct fat32_fs *fs) {
         fat32_update_fsinfo(fs);
         fs->fsinfo_dirty = false;
     }
-    (void)ata_flush();
+    (void)blk_flush();
 }
 
 static bool fat_read_sector_cached(struct fat32_fs *fs, uint32_t fat_sec_idx) {
@@ -280,7 +281,7 @@ static bool fat_read_sector_cached(struct fat32_fs *fs, uint32_t fat_sec_idx) {
         return false;
     }
     uint64_t lba = fs->part_lba + (uint64_t)fs->fat_start_lba + (uint64_t)fat_sec_idx;
-    if (!ata_read_sectors(lba, 1, fs->fat_sec_buf)) {
+    if (!blk_read_sectors(lba, 1, fs->fat_sec_buf)) {
         fs->fat_sec_valid = false;
         return false;
     }
@@ -336,7 +337,7 @@ static bool fat_zero_cluster(struct fat32_fs *fs, uint32_t cluster) {
     memset(zero, 0, sizeof(zero));
     uint64_t lba = cluster_to_lba(fs, cluster);
     for (uint32_t s = 0; s < fs->sectors_per_cluster; s++) {
-        if (!ata_write_sectors_noflush(lba + s, 1, zero)) {
+        if (!blk_write_sectors_noflush(lba + s, 1, zero)) {
             return false;
         }
     }
@@ -421,7 +422,7 @@ static bool fat_read_dir_entry(struct fat32_fs *fs, uint32_t cluster, uint32_t o
     uint32_t sec_in_cl = offset / 512u;
     uint32_t off_in_sec = offset % 512u;
     uint64_t lba = cluster_to_lba(fs, cluster) + sec_in_cl;
-    if (!ata_read_sectors(lba, 1, fs->dir_sec_buf)) {
+    if (!blk_read_sectors(lba, 1, fs->dir_sec_buf)) {
         return false;
     }
     memcpy(out_de, fs->dir_sec_buf + off_in_sec, 32);
@@ -433,11 +434,11 @@ static bool fat_write_dir_entry(struct fat32_fs *fs, uint32_t cluster, uint32_t 
     uint32_t sec_in_cl = offset / 512u;
     uint32_t off_in_sec = offset % 512u;
     uint64_t lba = cluster_to_lba(fs, cluster) + sec_in_cl;
-    if (!ata_read_sectors(lba, 1, fs->dir_sec_buf)) {
+    if (!blk_read_sectors(lba, 1, fs->dir_sec_buf)) {
         return false;
     }
     memcpy(fs->dir_sec_buf + off_in_sec, de, 32);
-    return ata_write_sectors_noflush(lba, 1, fs->dir_sec_buf);
+    return blk_write_sectors_noflush(lba, 1, fs->dir_sec_buf);
 }
 
 static void sfn_to_name(const uint8_t sfn[11], char out[VFS_NAME_MAX]) {
@@ -1181,14 +1182,14 @@ static int64_t fat32_read_op(struct vfs_file *file, void *buf, size_t len) {
                 run_secs += add;
             }
 
-            if (!ata_read_sectors(lba, run_secs, dst + done)) {
+            if (!blk_read_sectors(lba, run_secs, dst + done)) {
                 return (done > 0) ? (int64_t)done : -BRUNOS_EINVAL;
             }
             size_t bytes = (size_t)run_secs * 512u;
             done += bytes;
             file->offset += bytes;
         } else {
-            if (!ata_read_sectors(lba, 1, sec_buf)) {
+            if (!blk_read_sectors(lba, 1, sec_buf)) {
                 return (done > 0) ? (int64_t)done : -BRUNOS_EINVAL;
             }
             size_t avail_sec = 512u - off_in_sec;
@@ -1260,7 +1261,7 @@ static int64_t fat32_write_op(struct vfs_file *file, const void *buf, size_t len
                 run_secs += add;
             }
 
-            if (!ata_write_sectors_noflush(lba, run_secs, src + done)) {
+            if (!blk_write_sectors_noflush(lba, run_secs, src + done)) {
                 fat_flush_node_meta(fs, n);
                 fat_sync_fs(fs);
                 return (done > 0) ? (int64_t)done : -BRUNOS_EINVAL;
@@ -1272,12 +1273,12 @@ static int64_t fat32_write_op(struct vfs_file *file, const void *buf, size_t len
             size_t avail_sec = 512u - off_in_sec;
             size_t chunk = (rem_in_req < avail_sec) ? rem_in_req : avail_sec;
             if (off_in_sec != 0 || chunk < 512u) {
-                if (!ata_read_sectors(lba, 1, sec_buf)) {
+                if (!blk_read_sectors(lba, 1, sec_buf)) {
                     memset(sec_buf, 0, sizeof(sec_buf));
                 }
             }
             memcpy(sec_buf + off_in_sec, src + done, chunk);
-            if (!ata_write_sectors_noflush(lba, 1, sec_buf)) {
+            if (!blk_write_sectors_noflush(lba, 1, sec_buf)) {
                 fat_flush_node_meta(fs, n);
                 fat_sync_fs(fs);
                 return (done > 0) ? (int64_t)done : -BRUNOS_EINVAL;
@@ -1599,10 +1600,10 @@ static const struct vfs_fs_ops g_fat32_ops = {
     .rename      = fat32_rename_op,
 };
 
-static bool try_parse_bpb_drive(int drive_idx, uint64_t part_lba,
+static bool try_parse_bpb_drive(int dev_idx, uint64_t part_lba,
                                 struct fat32_fs *fs, char out_label[12]) {
     uint8_t sec[512];
-    if (!ata_read_drive(drive_idx, part_lba, 1, sec)) {
+    if (!blk_read_device(dev_idx, part_lba, 1, sec)) {
         return false;
     }
     if (sec[510] != 0x55u || sec[511] != 0xAAu) {
@@ -1657,7 +1658,7 @@ static bool try_parse_bpb_drive(int drive_idx, uint64_t part_lba,
         uint64_t root_lba = cluster_to_lba(fs, fs->root_cluster);
         for (uint32_t s = 0; s < fs->sectors_per_cluster && !found_root_lbl; s++) {
             uint8_t rsec[512];
-            if (!ata_read_drive(drive_idx, root_lba + s, 1, rsec)) {
+            if (!blk_read_device(dev_idx, root_lba + s, 1, rsec)) {
                 break;
             }
             for (uint32_t off = 0; off < 512u; off += 32u) {
@@ -1687,29 +1688,61 @@ static bool try_parse_bpb_drive(int drive_idx, uint64_t part_lba,
     return true;
 }
 
-static bool fat32_probe_drive_label(int drive_idx, struct fat32_fs *fs, char out_label[12]) {
-    if (try_parse_bpb_drive(drive_idx, 0, fs, out_label)) {
-        return true;
+static bool fat32_probe_device_for_brunos64(int dev_idx, struct fat32_fs *fs,
+                                            char out_label[12], bool *out_found_any_fat) {
+    char lbl[12];
+    memset(lbl, 0, sizeof(lbl));
+    if (out_label) out_label[0] = '\0';
+    if (out_found_any_fat) *out_found_any_fat = false;
+
+    /* 1. Check superfloppy layout at LBA 0. */
+    if (try_parse_bpb_drive(dev_idx, 0, fs, lbl)) {
+        if (out_found_any_fat) *out_found_any_fat = true;
+        if (out_label) strcpy(out_label, lbl);
+        if (strcasecmp_ascii(lbl, "BRUNOS64") == 0) {
+            return true;
+        }
     }
+
+    /* 2. Check MBR partitions (scan ALL 4 so P1 BRUNOS_SYS is skipped & P2 BRUNOS64 found!). */
     uint8_t mbr[512];
-    if (!ata_read_drive(drive_idx, 0, 1, mbr) || mbr[510] != 0x55u || mbr[511] != 0xAAu) {
-        if (out_label) out_label[0] = '\0';
+    if (!blk_read_device(dev_idx, 0, 1, mbr) || mbr[510] != 0x55u || mbr[511] != 0xAAu) {
         return false;
     }
     const struct mbr_part *parts = (const struct mbr_part *)(mbr + 446);
+    struct fat32_fs tmp;
     for (int i = 0; i < 4; i++) {
-        if ((parts[i].type == 0x0Bu || parts[i].type == 0x0Cu) && parts[i].lba_start > 0) {
-            if (try_parse_bpb_drive(drive_idx, (uint64_t)parts[i].lba_start, fs, out_label)) {
-                return true;
+        uint8_t ptype = parts[i].type;
+        if ((ptype == 0x0Bu || ptype == 0x0Cu || ptype == 0x0Eu) && parts[i].lba_start > 0) {
+            memset(lbl, 0, sizeof(lbl));
+            if (try_parse_bpb_drive(dev_idx, (uint64_t)parts[i].lba_start, &tmp, lbl)) {
+                if (out_found_any_fat) *out_found_any_fat = true;
+                if (out_label && out_label[0] == '\0') {
+                    strcpy(out_label, lbl);
+                }
+                if (strcasecmp_ascii(lbl, "BRUNOS64") == 0) {
+                    *fs = tmp;
+                    if (out_label) strcpy(out_label, lbl);
+                    kprintf("[FAT32] Matched MBR partition %d (LBA %u, label='%s')\n",
+                            i + 1, parts[i].lba_start, lbl);
+                    return true;
+                }
             }
         }
     }
-    if (out_label) out_label[0] = '\0';
     return false;
 }
 
+static void sync_dev_label(int dev_idx, const struct blk_device *bd,
+                           const char *label, bool mounted_rw) {
+    blk_set_label(dev_idx, label, mounted_rw);
+    if (bd != NULL && bd->transport == BLK_TRANS_ATA) {
+        ata_set_drive_label((int)(uintptr_t)bd->ctx, label, mounted_rw);
+    }
+}
+
 void *fat32_mount(void) {
-    int count = ata_drive_count();
+    int count = blk_device_count();
     if (count <= 0) {
         return NULL;
     }
@@ -1717,29 +1750,28 @@ void *fat32_mount(void) {
     int chosen = -1;
     struct fat32_fs cand;
     for (int idx = 0; idx < count; idx++) {
-        char label[12];
-        memset(label, 0, sizeof(label));
-        if (!fat32_probe_drive_label(idx, &cand, label)) {
-            struct ata_drive_info di;
-            (void)ata_get_drive(idx, &di);
-            ata_set_drive_label(idx, "non-FAT32", false);
-            kprintf("[SAFE] Skipping ATA drive %d (%s): not a FAT32 volume (left untouched)\n",
-                    idx, di.model[0] ? di.model : "ATA-HDD");
+        struct blk_device bd;
+        if (!blk_get_device(idx, &bd)) {
             continue;
         }
-        if (strcasecmp_ascii(label, "BRUNOS64") == 0) {
-            ata_set_drive_label(idx, label, true);
+        char label[12];
+        bool any_fat = false;
+        memset(label, 0, sizeof(label));
+        if (fat32_probe_device_for_brunos64(idx, &cand, label, &any_fat)) {
+            sync_dev_label(idx, &bd, label, true);
             chosen = idx;
             g_fs = cand;
-            kprintf("[OK] Verified FAT32 volume label '%s' on ATA drive %d (enabling RW)\n",
-                    label, idx);
+            kprintf("[OK] Verified FAT32 volume label '%s' on %s %s (enabling RW)\n",
+                    label, (bd.transport == BLK_TRANS_USB) ? "USB" : "ATA", bd.name);
             break;
+        } else if (!any_fat) {
+            sync_dev_label(idx, &bd, "non-FAT32", false);
+            kprintf("[SAFE] Skipping %s (%s): not a FAT32 volume (left untouched)\n",
+                    bd.name, bd.model[0] ? bd.model : "disk");
         } else {
-            struct ata_drive_info di;
-            (void)ata_get_drive(idx, &di);
-            ata_set_drive_label(idx, label[0] ? label : "UNLABELED", false);
-            kprintf("[SAFE] Skipping ATA drive %d (%s, label='%s'): not labeled BRUNOS64 (left untouched)\n",
-                    idx, di.model[0] ? di.model : "ATA-HDD",
+            sync_dev_label(idx, &bd, label[0] ? label : "UNLABELED", false);
+            kprintf("[SAFE] Skipping %s (%s, label='%s'): not labeled BRUNOS64 (left untouched)\n",
+                    bd.name, bd.model[0] ? bd.model : "disk",
                     label[0] ? label : "<none>");
         }
     }
@@ -1748,8 +1780,8 @@ void *fat32_mount(void) {
         return NULL;
     }
 
-    /* Unlock writes ONLY on the verified BRUNOS64 drive. */
-    if (!ata_select_rw_drive(chosen)) {
+    /* Unlock writes ONLY on the verified BRUNOS64 device. */
+    if (!blk_select_rw_device(chosen)) {
         return NULL;
     }
 
@@ -1765,7 +1797,7 @@ void *fat32_mount(void) {
             uint32_t nsec = g_fs.fat_size_sectors - sec;
             if (nsec > chunk_secs) nsec = chunk_secs;
             uint64_t lba = g_fs.part_lba + (uint64_t)g_fs.fat_start_lba + (uint64_t)sec;
-            if (!ata_read_sectors(lba, nsec, fat_buf)) {
+            if (!blk_read_sectors(lba, nsec, fat_buf)) {
                 kfree(fat_buf);
                 return NULL;
             }

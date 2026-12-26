@@ -42,6 +42,7 @@ struct vfs_fs_ops {
 };
 
 void vfs_init(const struct limine_module_response *mods, bool disable_disk);
+bool vfs_try_mount_disk(void);
 bool vfs_disk_mounted(void);
 int  vfs_skipped_drive_count(void);
 const char *vfs_disk_status(void);

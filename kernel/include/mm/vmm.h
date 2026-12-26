@@ -21,6 +21,8 @@
 #define KSTACK_REGION_BASE 0xFFFFD00000000000ULL
 /* GUI backbuffer & shared window buffers region (PML4 index 448, shared across all spaces). */
 #define KGUI_REGION_BASE   0xFFFFE00000000000ULL
+/* Kernel MMIO region for PCI BARs such as xHCI (PML4 index 464, shared across all spaces). */
+#define KMMIO_REGION_BASE  0xFFFFE80000000000ULL
 
 struct vmm_space {
     uint64_t pml4_phys;
@@ -39,6 +41,7 @@ void vmm_switch_space(struct vmm_space *space);
 
 bool vmm_map_page(struct vmm_space *space, uint64_t virt, uint64_t phys, uint64_t flags);
 bool vmm_unmap_page(struct vmm_space *space, uint64_t virt, uint64_t *out_phys);
+void *vmm_map_mmio(uint64_t phys_addr, size_t size);
 uint64_t vmm_virt_to_phys(struct vmm_space *space, uint64_t virt);
 bool vmm_check_user_page(struct vmm_space *space, uint64_t virt, bool write);
 bool vmm_validate_user_range(struct vmm_space *space, const void *ptr, size_t len, bool write);

@@ -2,6 +2,7 @@
 
 #include "arch/io.h"
 #include "arch/spinlock.h"
+#include "drivers/blk.h"
 #include "lib/kprintf.h"
 #include "lib/string.h"
 
@@ -191,6 +192,23 @@ static bool ata_probe_slot(uint8_t ch, uint8_t slave, struct ata_drive_info *out
     return true;
 }
 
+static bool ata_blk_read(void *ctx, uint64_t lba, uint32_t count, void *buf) {
+    int idx = (int)(uintptr_t)ctx;
+    return ata_read_drive(idx, lba, count, buf);
+}
+
+static bool ata_blk_write_noflush(void *ctx, uint64_t lba, uint32_t count, const void *buf) {
+    int idx = (int)(uintptr_t)ctx;
+    if (!ata_select_rw_drive(idx)) return false;
+    return ata_write_sectors_noflush(lba, count, buf);
+}
+
+static bool ata_blk_flush(void *ctx) {
+    int idx = (int)(uintptr_t)ctx;
+    if (g_active_drive != idx) return false;
+    return ata_flush();
+}
+
 void ata_init(void) {
     memset(g_drives, 0, sizeof(g_drives));
     g_drive_count = 0;
@@ -202,9 +220,16 @@ void ata_init(void) {
             if (g_drive_count >= ATA_MAX_DRIVES) break;
             struct ata_drive_info d;
             if (ata_probe_slot(ch, slave, &d)) {
-                g_drives[g_drive_count] = d;
+                int idx = g_drive_count;
+                g_drives[idx] = d;
+                char name[16];
+                ksnprintf(name, sizeof(name), "ata%d", idx);
+                (void)blk_register(name, BLK_TRANS_ATA, d.sectors,
+                                   d.model[0] ? d.model : "ATA-HDD",
+                                   (void *)(uintptr_t)idx,
+                                   ata_blk_read, ata_blk_write_noflush, ata_blk_flush);
                 kprintf("[OK] ATA drive %d: %s (%lu sectors, %lu MiB, ch=%u/%u%s)\n",
-                        g_drive_count,
+                        idx,
                         d.model[0] ? d.model : "ATA-HDD",
                         d.sectors,
                         (d.sectors * ATA_SECTOR_SIZE) / (1024ULL * 1024ULL),
