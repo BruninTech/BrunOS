@@ -44,9 +44,9 @@
 #define START_MENU_W      (START_MENU_COL_W * 2 + 4)
 #define START_MENU_ROWS   8
 #define START_MENU_ITEM_H 36
-#define START_MENU_ITEMS  14
+#define START_MENU_ITEMS  15
 #define START_MENU_H      (START_MENU_ROWS * START_MENU_ITEM_H + 12)
-#define DESKTOP_ICON_CNT  10
+#define DESKTOP_ICON_CNT  11
 #define DESKTOP_ICON_X    20
 #define DESKTOP_ICON_Y0   24
 #define DESKTOP_ICON_W    72
@@ -221,6 +221,7 @@ static const char *const g_menu_labels[START_MENU_ITEMS] = {
     "Paint",
     "Task Manager",
     "Image Viewer",
+    "Minesweeper",
     "Wallpaper",
     "Shortcuts"
 };
@@ -235,7 +236,8 @@ static const char *const g_icon_labels[DESKTOP_ICON_CNT] = {
     "Calc",
     "Paint",
     "Tasks",
-    "Images"
+    "Images",
+    "Mines"
 };
 
 static const char *const g_app_paths[DESKTOP_ICON_CNT] = {
@@ -248,7 +250,8 @@ static const char *const g_app_paths[DESKTOP_ICON_CNT] = {
     "/initrd/bin/calc.elf",
     "/initrd/bin/paint.elf",
     "/initrd/bin/taskmgr.elf",
-    "/initrd/bin/imgview.elf"
+    "/initrd/bin/imgview.elf",
+    "/initrd/bin/mines.elf"
 };
 
 static inline uint64_t align_up_page(uint64_t v) {
@@ -655,6 +658,14 @@ static void bb_draw_desktop_icon(int idx, struct g_rect clip) {
         bb_fill_rect((struct g_rect){ ix + 3,  iy + 21, 30, 9  }, 0x0015803Du, clip);
         bb_fill_rect((struct g_rect){ ix + 7,  iy + 17, 10, 5  }, 0x0016A34Au, clip);
         bb_fill_rect((struct g_rect){ ix + 18, iy + 15, 10, 7  }, 0x0014532Du, clip);
+    } else if (idx == 10) {
+        /* Minesweeper icon: slate tile with crisp red warning flag */
+        bb_fill_rect((struct g_rect){ ix + 2,  iy + 1,  32, 32 }, 0x00475569u, clip);
+        bb_fill_rect((struct g_rect){ ix + 4,  iy + 3,  28, 28 }, 0x00CBD5E1u, clip);
+        bb_fill_rect((struct g_rect){ ix + 17, iy + 7,  3,  19 }, 0x000F172Au, clip);
+        bb_fill_rect((struct g_rect){ ix + 11, iy + 24, 15, 3  }, 0x000F172Au, clip);
+        bb_fill_rect((struct g_rect){ ix + 9,  iy + 7,  9,  9  }, 0x00DC2626u, clip);
+        bb_fill_rect((struct g_rect){ ix + 7,  iy + 9,  3,  5  }, 0x00DC2626u, clip);
     }
 
     const char *lbl = g_icon_labels[idx];
@@ -1775,8 +1786,10 @@ static void execute_menu_action(int action) {
     } else if (action == 11) {
         (void)process_spawn_path("/initrd/bin/imgview.elf", 0, NULL);
     } else if (action == 12) {
-        (void)process_spawn_path("/initrd/bin/wallpaper.elf", 0, NULL);
+        (void)process_spawn_path("/initrd/bin/mines.elf", 0, NULL);
     } else if (action == 13) {
+        (void)process_spawn_path("/initrd/bin/wallpaper.elf", 0, NULL);
+    } else if (action == 14) {
         static const char *const sargv[3] = { "about", "--shortcuts", NULL };
         (void)process_spawn_path("/initrd/bin/about.elf", 2, sargv);
     }
