@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include "fs/vfs.h"
 #include "mm/vmm.h"
+#include "uapi/proc.h"
 
 typedef void (*thread_fn_t)(void *arg);
 
@@ -55,5 +56,7 @@ uint64_t sched_preempt_count(void);
 uint64_t sched_active_thread_count(void);
 uint64_t sched_reaped_count(void);
 uint64_t sched_stack_slot_count(void);
+void sched_snapshot_procs(struct brunos_proc_snapshot *out);
+bool thread_is_user(uint64_t tid, bool *out_found);
 
 #endif

@@ -127,6 +127,9 @@ bool vmm_map_page(struct vmm_space *space, uint64_t virt, uint64_t phys, uint64_
                 if (flags & VMM_FLAG_NX) {
                     entry_flags |= g_nx_mask;
                 }
+                if (virt < USER_ADDR_LIMIT && !(pt[pt_idx] & VMM_FLAG_PRESENT)) {
+                    space->mapped_user_pages++;
+                }
                 pt[pt_idx] = (phys & PTE_ADDR_MASK) | entry_flags | VMM_FLAG_PRESENT;
                 if (space == g_active_space) {
                     invlpg(virt);
@@ -166,6 +169,9 @@ bool vmm_unmap_page(struct vmm_space *space, uint64_t virt, uint64_t *out_phys) 
                 if (pt[pt_idx] & VMM_FLAG_PRESENT) {
                     if (out_phys != NULL) {
                         *out_phys = pt[pt_idx] & PTE_ADDR_MASK;
+                    }
+                    if (virt < USER_ADDR_LIMIT && space->mapped_user_pages > 0) {
+                        space->mapped_user_pages--;
                     }
                     pt[pt_idx] = 0;
 
@@ -578,6 +584,7 @@ struct vmm_space *vmm_create_space(void) {
     }
 
     space->pml4_phys = pml4_phys;
+    space->mapped_user_pages = 0;
     return space;
 }
 

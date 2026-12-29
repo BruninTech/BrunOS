@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include "mm/vmm.h"
 #include "uapi/gui.h"
+#include "uapi/proc.h"
 
 void gui_init(void);
 void gui_benchmark_full_redraw(void);
@@ -31,5 +32,6 @@ int64_t gui_win_poll_event(uint64_t owner_tid, uint32_t win_id,
                            struct win_event *out_ev, uint32_t wait_ms);
 int64_t gui_set_wallpaper(struct vmm_space *space, const struct wallpaper_req *req);
 void gui_cleanup_process(uint64_t owner_tid);
+void gui_fill_window_counts(struct brunos_proc_snapshot *snap);
 
 #endif

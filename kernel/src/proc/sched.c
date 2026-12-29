@@ -33,6 +33,7 @@ struct thread {
     uint32_t stack_slot;
     uint64_t wake_ms;
     uint32_t slice_remaining;
+    uint64_t cpu_ticks;
     bool is_user;
     struct vmm_space *space;
     uint64_t user_entry;
@@ -76,6 +77,8 @@ static uint64_t g_next_tid = 0;
 static uint64_t g_context_switches = 0;
 static uint64_t g_preempt_count = 0;
 static uint64_t g_reaped_count = 0;
+static uint64_t g_total_ticks = 0;
+static uint64_t g_idle_ticks = 0;
 
 static struct exit_record g_exit_hist[EXIT_HIST_SIZE];
 static uint32_t g_exit_hist_idx = 0;
@@ -304,6 +307,8 @@ void sched_init(void) {
     g_context_switches = 0;
     g_preempt_count = 0;
     g_reaped_count = 0;
+    g_total_ticks = 0;
+    g_idle_ticks = 0;
     g_started = false;
 
     uint64_t idle_tid = thread_create("idle", idle_thread_entry, NULL);
@@ -470,7 +475,10 @@ void sched_tick(bool from_user) {
         return;
     }
 
+    g_total_ticks++;
+    g_current->cpu_ticks++;
     if (g_current == g_idle) {
+        g_idle_ticks++;
         if (g_ready_head != NULL) {
             g_preempt_count++;
             schedule_locked();
@@ -860,4 +868,60 @@ uint64_t sched_stack_slot_count(void) {
     }
     spin_unlock_irqrestore(&g_kstack_lock, flags);
     return used;
+}
+
+bool thread_is_user(uint64_t tid, bool *out_found) {
+    bool found = false;
+    bool is_user = false;
+    uint64_t flags = spin_lock_irqsave(&g_sched_lock);
+    for (struct thread *t = g_all_list; t != NULL; t = t->all_next) {
+        if (t->tid == tid && t->state != THREAD_DEAD) {
+            found = true;
+            is_user = t->is_user;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&g_sched_lock, flags);
+    if (out_found != NULL) *out_found = found;
+    return is_user;
+}
+
+void sched_snapshot_procs(struct brunos_proc_snapshot *out) {
+    if (out == NULL) return;
+    sched_reap_zombies();
+    memset(out, 0, sizeof(*out));
+
+    uint64_t flags = spin_lock_irqsave(&g_sched_lock);
+    out->uptime_ms = pit_uptime_ms();
+    out->total_ticks = g_total_ticks;
+    out->idle_ticks = g_idle_ticks;
+    out->total_mem_bytes = pmm_total_usable_pages() * PAGE_SIZE;
+    out->free_mem_bytes = pmm_free_page_count() * PAGE_SIZE;
+
+    uint32_t n = 0;
+    for (struct thread *t = g_all_list; t != NULL && n < BRUNOS_PROC_MAX; t = t->all_next) {
+        if (t->state == THREAD_DEAD) continue;
+        struct brunos_proc_entry *e = &out->procs[n++];
+        e->pid = t->tid;
+        copy_name(e->name, t->name);
+        e->state = (uint32_t)t->state;
+        e->flags = t->is_user ? PROC_FLAG_USER : PROC_FLAG_KERNEL;
+        if (t == g_idle) {
+            e->flags |= PROC_FLAG_IDLE;
+        }
+        e->cpu_ticks = t->cpu_ticks;
+        uint64_t pages = KSTACK_PAGES;
+        if (t->is_user && t->space != NULL) {
+            pages += t->space->mapped_user_pages;
+        }
+        e->mem_bytes = pages * PAGE_SIZE;
+        uint32_t fds = 0;
+        for (uint32_t i = 0; i < VFS_MAX_FDS; i++) {
+            if (t->fds[i] != NULL) fds++;
+        }
+        e->open_files = fds;
+        e->window_count = 0;
+    }
+    out->count = n;
+    spin_unlock_irqrestore(&g_sched_lock, flags);
 }

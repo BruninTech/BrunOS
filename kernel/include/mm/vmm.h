@@ -26,6 +26,7 @@
 
 struct vmm_space {
     uint64_t pml4_phys;
+    size_t   mapped_user_pages;
 };
 
 void vmm_init(const struct limine_memmap_response *memmap,

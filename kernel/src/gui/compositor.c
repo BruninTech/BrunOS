@@ -40,10 +40,12 @@
 #define WIN_BORDER        1
 #define TITLE_BTN_W       26
 #define START_BTN_W       84
-#define START_MENU_W      220
+#define START_MENU_COL_W  210
+#define START_MENU_W      (START_MENU_COL_W * 2 + 4)
+#define START_MENU_ROWS   8
 #define START_MENU_ITEM_H 36
-#define START_MENU_ITEMS  8
-#define START_MENU_H      (START_MENU_ITEMS * START_MENU_ITEM_H + 12)
+#define START_MENU_ITEMS  10
+#define START_MENU_H      (START_MENU_ROWS * START_MENU_ITEM_H + 12)
 #define DESKTOP_ICON_CNT  6
 #define DESKTOP_ICON_X    20
 #define DESKTOP_ICON_Y0   24
@@ -214,7 +216,9 @@ static const char *const g_menu_labels[START_MENU_ITEMS] = {
     "DOOM",
     "Music Player",
     "Switch to brunsh",
-    "Reboot"
+    "Reboot",
+    "Wallpaper",
+    "Shortcuts"
 };
 
 static const char *const g_icon_labels[DESKTOP_ICON_CNT] = {
@@ -499,6 +503,7 @@ static struct g_rect desktop_icon_rect(int idx) {
     int usable_h = g_sh - TASKBAR_H - DESKTOP_ICON_Y0 - 8;
     int per_col = usable_h / DESKTOP_ICON_STEP;
     if (per_col < 1) per_col = 1;
+    if (per_col > 6) per_col = 6; /* Keep col 0 identical at 800x600 & 1024x768 */
     int col = idx / per_col;
     int row = idx % per_col;
     return (struct g_rect){
@@ -779,6 +784,28 @@ static void bb_draw_taskbar(struct g_rect clip) {
     }
 }
 
+static struct g_rect start_menu_item_rect(struct g_rect mr, int idx) {
+    int col = idx / START_MENU_ROWS;
+    int row = idx % START_MENU_ROWS;
+    return (struct g_rect){
+        mr.x + 2 + col * START_MENU_COL_W,
+        mr.y + 6 + row * START_MENU_ITEM_H,
+        START_MENU_COL_W - 2,
+        START_MENU_ITEM_H - 2
+    };
+}
+
+static int start_menu_hit_item(struct g_rect mr, int32_t mx, int32_t my) {
+    int32_t rx = mx - (mr.x + 2);
+    int32_t ry = my - (mr.y + 6);
+    if (rx < 0 || ry < 0) return -1;
+    int col = rx / START_MENU_COL_W;
+    int row = ry / START_MENU_ITEM_H;
+    if (col < 0 || col > 1 || row < 0 || row >= START_MENU_ROWS) return -1;
+    int idx = col * START_MENU_ROWS + row;
+    return (idx >= 0 && idx < START_MENU_ITEMS) ? idx : -1;
+}
+
 static void bb_draw_start_menu(struct g_rect clip) {
     if (!g_start_open) return;
     struct g_rect mr = start_menu_rect();
@@ -790,9 +817,12 @@ static void bb_draw_start_menu(struct g_rect clip) {
     bb_fill_rect((struct g_rect){ mr.x, mr.y, mr.w, 1 }, COL_BORDER_ACT, clip);
     bb_fill_rect((struct g_rect){ mr.x + mr.w - 1, mr.y, 1, mr.h }, COL_BORDER_ACT, clip);
     bb_fill_rect((struct g_rect){ mr.x, mr.y, 1, mr.h }, COL_BORDER_ACT, clip);
+    /* Subtle column divider */
+    bb_fill_rect((struct g_rect){ mr.x + START_MENU_COL_W + 1, mr.y + 8, 1, mr.h - 16 },
+                 COL_TASKBAR_LINE, clip);
 
     for (int i = 0; i < START_MENU_ITEMS; i++) {
-        struct g_rect ir = { mr.x + 2, mr.y + 6 + i * START_MENU_ITEM_H, mr.w - 4, START_MENU_ITEM_H - 2 };
+        struct g_rect ir = start_menu_item_rect(mr, i);
         if (i == g_menu_hover) {
             bb_fill_rect(ir, COL_MENU_HOVER, clip);
         }
@@ -800,7 +830,8 @@ static void bb_draw_start_menu(struct g_rect clip) {
                            ((i == 6) ? 0x000D9488u :
                            ((i == 5) ? 0x0014B8A6u :
                            ((i == 4) ? 0x00DC2626u :
-                           ((i == 1) ? 0x00F59E0Bu : COL_TITLE_ACTIVE))));
+                           ((i == 1) ? 0x00F59E0Bu :
+                           ((i >= 8) ? 0x0038BDF8u : COL_TITLE_ACTIVE)))));
         bb_fill_rect((struct g_rect){ ir.x + 12, ir.y + 11, 10, 10 }, dot_col, clip);
         bb_draw_text(ir.x + 32, ir.y + 9, g_menu_labels[i], COL_WHITE, clip);
     }
@@ -1527,7 +1558,7 @@ static void handle_mouse_click_locked(int32_t mx, int32_t my, uint8_t btns,
     if (g_start_open) {
         struct g_rect mr = start_menu_rect();
         if (point_in_rect(mx, my, mr)) {
-            int item = (my - (mr.y + 6)) / START_MENU_ITEM_H;
+            int item = start_menu_hit_item(mr, mx, my);
             g_start_open = false;
             g_menu_hover = -1;
             damage_rect_locked(mr);
@@ -1669,6 +1700,9 @@ static void execute_menu_action(int action) {
         (void)process_spawn_path("/initrd/bin/hwinfo.elf", 0, NULL);
     } else if (action == 103) {
         (void)process_spawn_path("/initrd/bin/inputdiag.elf", 0, NULL);
+    } else if (action == 104) {
+        static const char *const sargv[3] = { "about", "--shortcuts", NULL };
+        (void)process_spawn_path("/initrd/bin/about.elf", 2, sargv);
     } else if (action >= 0 && action < DESKTOP_ICON_CNT) {
         (void)process_spawn_path(g_app_paths[action], 0, NULL);
     } else if (action == 6) {
@@ -1686,6 +1720,11 @@ static void execute_menu_action(int action) {
         outb(0xCF9, 0x06);
         io_wait();
         for (;;) __asm__ volatile("cli; hlt");
+    } else if (action == 8) {
+        (void)process_spawn_path("/initrd/bin/wallpaper.elf", 0, NULL);
+    } else if (action == 9) {
+        static const char *const sargv[3] = { "about", "--shortcuts", NULL };
+        (void)process_spawn_path("/initrd/bin/about.elf", 2, sargv);
     }
 }
 
@@ -1723,8 +1762,7 @@ void gui_step(void) {
                 struct g_rect mr = start_menu_rect();
                 int32_t nh = -1;
                 if (point_in_rect(mev.x, mev.y, mr)) {
-                    int32_t idx = (mev.y - (mr.y + 6)) / START_MENU_ITEM_H;
-                    if (idx >= 0 && idx < START_MENU_ITEMS) nh = idx;
+                    nh = start_menu_hit_item(mr, mev.x, mev.y);
                 }
                 if (nh != g_menu_hover) {
                     g_menu_hover = nh;
@@ -2252,4 +2290,21 @@ void gui_notify_time_changed(void) {
 
 void gui_force_unlock(void) {
     spin_force_unlock(&g_gui_lock);
+}
+
+void gui_fill_window_counts(struct brunos_proc_snapshot *snap) {
+    if (snap == NULL) return;
+    uint64_t irq = spin_lock_irqsave(&g_gui_lock);
+    snap->total_windows = g_zcount;
+    for (uint32_t i = 0; i < snap->count; i++) {
+        uint64_t pid = snap->procs[i].pid;
+        uint32_t wc = 0;
+        for (uint32_t w = 0; w < GUI_MAX_WINDOWS; w++) {
+            if (g_wins[w].used && g_wins[w].owner_tid == pid) {
+                wc++;
+            }
+        }
+        snap->procs[i].window_count = wc;
+    }
+    spin_unlock_irqrestore(&g_gui_lock, irq);
 }

@@ -27,6 +27,7 @@
 #include "uapi/syscall.h"
 #include "uapi/hwinfo.h"
 #include "uapi/input_diag.h"
+#include "uapi/proc.h"
 #include "uapi/sysinfo.h"
 #include "uapi/time.h"
 
@@ -468,6 +469,17 @@ static int64_t sys_reboot(void) {
 }
 
 static int64_t sys_kill(uint64_t pid, int status) {
+    if (pid == 0 || pid == thread_current_id()) {
+        return -BRUNOS_EACCES;
+    }
+    bool found = false;
+    bool is_user = thread_is_user(pid, &found);
+    if (!found) {
+        return -BRUNOS_ECHILD;
+    }
+    if (!is_user) {
+        return -BRUNOS_EACCES;
+    }
     if (!thread_kill(pid, status)) {
         return -BRUNOS_ECHILD;
     }
@@ -825,6 +837,26 @@ int64_t syscall_dispatch(struct syscall_frame *frame) {
                 mouse_get_diag(kid);
                 memcpy(user_id, kid, sizeof(*kid));
                 kfree(kid);
+                ret = 0;
+            }
+        }
+        break;
+    }
+    case SYS_PROC_LIST: {
+        struct vmm_space *space = thread_current_space();
+        struct brunos_proc_snapshot *user_snap = (struct brunos_proc_snapshot *)(uintptr_t)arg1;
+        if (!vmm_validate_user_range(space, user_snap, sizeof(*user_snap), true)) {
+            ret = -BRUNOS_EFAULT;
+        } else {
+            struct brunos_proc_snapshot *ksnap =
+                (struct brunos_proc_snapshot *)kmalloc(sizeof(*ksnap));
+            if (ksnap == NULL) {
+                ret = -BRUNOS_ENOMEM;
+            } else {
+                sched_snapshot_procs(ksnap);
+                gui_fill_window_counts(ksnap);
+                memcpy(user_snap, ksnap, sizeof(*ksnap));
+                kfree(ksnap);
                 ret = 0;
             }
         }
