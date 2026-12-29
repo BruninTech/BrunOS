@@ -36,7 +36,7 @@ struct fm_entry {
     uint64_t size;
 };
 
-enum prompt_mode { PM_NONE = 0, PM_MKDIR = 1, PM_NEWFILE = 2, PM_RENAME = 3 };
+enum prompt_mode { PM_NONE = 0, PM_MKDIR = 1, PM_NEWFILE = 2, PM_RENAME = 3, PM_CONFIRM_DEL = 4 };
 
 static struct win_info g_win;
 static char g_cwd[VFS_PATH_MAX] = "/";
@@ -217,7 +217,13 @@ static void render(void) {
     }
 
     /* Bottom prompt or status bar */
-    if (g_pmode != PM_NONE) {
+    if (g_pmode == PM_CONFIRM_DEL) {
+        char msg[128];
+        const char *nm = (g_count > 0 && g_sel >= 0 && g_sel < g_count) ? g_entries[g_sel].name : "";
+        snprintf(msg, sizeof(msg), "Delete '%s'? [Enter/Y=Yes  Esc/N=No]", nm);
+        gfx_fill_rect(&g_win, 0, WIN_H - 36, WIN_W, 36, 0x007C2D12u);
+        gfx_draw_text(&g_win, 12, WIN_H - 26, msg, WHITE, 0x007C2D12u);
+    } else if (g_pmode != PM_NONE) {
         const char *lbl = prompt_label();
         gfx_fill_rect(&g_win, 0, WIN_H - 36, WIN_W, 36, TOOLBAR);
         gfx_draw_text(&g_win, 12, WIN_H - 26, lbl, ACCENT, TOOLBAR);
@@ -322,7 +328,15 @@ int main(void) {
             g_cursor_vis = false;
             if (g_pmode != PM_NONE) render();
         } else if (ev.type == WIN_EV_KEY_DOWN) {
-            if (g_pmode != PM_NONE) {
+            if (g_pmode == PM_CONFIRM_DEL) {
+                if (ev.keycode == KEY_ENTER || ev.ch == 'y' || ev.ch == 'Y') {
+                    g_pmode = PM_NONE;
+                    delete_selected();
+                } else if (ev.keycode == KEY_ESC || ev.ch == 'n' || ev.ch == 'N') {
+                    g_pmode = PM_NONE;
+                    snprintf(g_status, sizeof(g_status), "Delete cancelled");
+                }
+            } else if (g_pmode != PM_NONE) {
                 blink_reset();
                 if (ev.keycode == KEY_ESC) {
                     g_pmode = PM_NONE;
@@ -375,8 +389,13 @@ int main(void) {
                 } else if (ev.keycode == KEY_BACKSPACE) {
                     parent_dir(g_cwd);
                     load_dir();
+                } else if (ev.keycode == KEY_F5) {
+                    load_dir();
+                    snprintf(g_status, sizeof(g_status), "Refreshed (%d item(s))", g_count);
                 } else if (ev.keycode == KEY_DELETE) {
-                    delete_selected();
+                    if (g_count > 0 && g_sel >= 0 && g_sel < g_count) {
+                        g_pmode = PM_CONFIRM_DEL;
+                    }
                 }
             }
             render();

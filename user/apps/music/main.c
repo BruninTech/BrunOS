@@ -522,6 +522,14 @@ static void seek_to_ratio(int num, int den) {
     g_last_ui_sec = UINT32_MAX;
 }
 
+static void seek_by_ms(int32_t delta_ms) {
+    if (g_fmt == FMT_NONE || g_total_ms == 0) return;
+    int64_t next = (int64_t)g_pos_ms + (int64_t)delta_ms;
+    if (next < 0) next = 0;
+    if (next > (int64_t)g_total_ms) next = (int64_t)g_total_ms;
+    seek_to_ratio((int)next, (int)g_total_ms);
+}
+
 static void pump_audio(void) {
     if (g_state != ST_PLAYING || g_audio < 0 || g_fd < 0) return;
 
@@ -862,6 +870,36 @@ int main(void) {
                     break;
                 } else if (ev.keycode == KEY_SPACE) {
                     toggle_play_pause();
+                    dirty = true;
+                } else if (ev.keycode == KEY_RIGHT && (ev.modifiers & KEY_MOD_CTRL)) {
+                    int nxt = find_next_track(1);
+                    if (nxt >= 0) start_track_entry(nxt);
+                    dirty = true;
+                } else if (ev.keycode == KEY_LEFT && (ev.modifiers & KEY_MOD_CTRL)) {
+                    int prev = find_next_track(-1);
+                    if (prev >= 0) start_track_entry(prev);
+                    dirty = true;
+                } else if (ev.keycode == KEY_LEFT) {
+                    seek_by_ms(-5000);
+                    dirty = true;
+                } else if (ev.keycode == KEY_RIGHT) {
+                    seek_by_ms(5000);
+                    dirty = true;
+                } else if (ev.keycode == KEY_UP) {
+                    g_volume = (g_volume <= 90) ? (g_volume + 10) : 100;
+                    if (g_audio >= 0) (void)audio_set_volume(g_audio, g_volume);
+                    dirty = true;
+                } else if (ev.keycode == KEY_DOWN) {
+                    g_volume = (g_volume >= 10) ? (g_volume - 10) : 0;
+                    if (g_audio >= 0) (void)audio_set_volume(g_audio, g_volume);
+                    dirty = true;
+                } else if (ev.keycode == KEY_N) {
+                    int nxt = find_next_track(1);
+                    if (nxt >= 0) start_track_entry(nxt);
+                    dirty = true;
+                } else if (ev.keycode == KEY_P) {
+                    int prev = find_next_track(-1);
+                    if (prev >= 0) start_track_entry(prev);
                     dirty = true;
                 }
             } else if (ev.type == WIN_EV_MOUSE_DOWN && (ev.changed & MOUSE_BTN_LEFT)) {

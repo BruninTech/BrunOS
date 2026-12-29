@@ -84,6 +84,7 @@ static int g_pscroll = 0;
 static bool g_focused = true;
 static uint64_t g_blink_base_ms = 0;
 static bool g_cursor_vis = true;
+static bool g_sel_all = false;
 
 static void blink_reset(void) {
     g_blink_base_ms = sys_uptime_ms();
@@ -273,7 +274,7 @@ static void render(void) {
         if (r >= g_scroll_row && r < g_scroll_row + VIS_ROWS && c < VIS_COLS) {
             gfx_draw_char(&g_win, TEXT_X + c * FONT_WIDTH,
                           TEXT_Y + (r - g_scroll_row) * FONT_HEIGHT,
-                          ch, FG, EDITOR_BG);
+                          ch, FG, g_sel_all ? 0x001D4ED8u : EDITOR_BG);
         }
         c++;
     }
@@ -475,31 +476,67 @@ int main(int argc, char **argv) {
                     }
                 }
             } else {
-                if (ev.keycode == KEY_S && (ev.modifiers & KEY_MOD_CTRL)) {
+                if ((ev.modifiers & KEY_MOD_CTRL) && ev.keycode == KEY_S) {
                     if (g_path[0] != '\0') (void)save_file(g_path);
                     else start_prompt(MODE_SAVE_PROMPT, g_has_disk ? "/disk/Notes/" : "");
+                } else if ((ev.modifiers & KEY_MOD_CTRL) && ev.keycode == KEY_N) {
+                    g_sel_all = false;
+                    exit_app = request_action(ACT_NEW);
+                } else if ((ev.modifiers & KEY_MOD_CTRL) && ev.keycode == KEY_O) {
+                    g_sel_all = false;
+                    exit_app = request_action(ACT_OPEN);
+                } else if ((ev.modifiers & KEY_MOD_CTRL) && ev.keycode == KEY_A) {
+                    g_sel_all = (g_len > 0);
                 } else if (ev.keycode == KEY_LEFT) {
+                    g_sel_all = false;
                     if (g_cursor > 0) { g_cursor--; ensure_cursor_visible(); }
                 } else if (ev.keycode == KEY_RIGHT) {
+                    g_sel_all = false;
                     if (g_cursor < g_len) { g_cursor++; ensure_cursor_visible(); }
                 } else if (ev.keycode == KEY_UP) {
+                    g_sel_all = false;
                     move_vert(-1);
                 } else if (ev.keycode == KEY_DOWN) {
+                    g_sel_all = false;
                     move_vert(1);
                 } else if (ev.keycode == KEY_HOME) {
+                    g_sel_all = false;
                     while (g_cursor > 0 && g_text[g_cursor - 1] != '\n') g_cursor--;
                 } else if (ev.keycode == KEY_END) {
+                    g_sel_all = false;
                     while (g_cursor < g_len && g_text[g_cursor] != '\n') g_cursor++;
                 } else if (ev.keycode == KEY_DELETE) {
-                    delete_at();
+                    if (g_sel_all) {
+                        g_len = 0; g_cursor = 0; g_scroll_row = 0; g_text[0] = '\0';
+                        g_sel_all = false; g_modified = true;
+                    } else {
+                        delete_at();
+                    }
                 } else if (ev.ch == '\b') {
-                    delete_before();
+                    if (g_sel_all) {
+                        g_len = 0; g_cursor = 0; g_scroll_row = 0; g_text[0] = '\0';
+                        g_sel_all = false; g_modified = true;
+                    } else {
+                        delete_before();
+                    }
                 } else if (ev.ch == '\n') {
+                    if (g_sel_all) {
+                        g_len = 0; g_cursor = 0; g_scroll_row = 0; g_text[0] = '\0';
+                        g_sel_all = false; g_modified = true;
+                    }
                     insert_char('\n');
                 } else if (ev.ch == '\t') {
+                    if (g_sel_all) {
+                        g_len = 0; g_cursor = 0; g_scroll_row = 0; g_text[0] = '\0';
+                        g_sel_all = false; g_modified = true;
+                    }
                     insert_char(' '); insert_char(' ');
                 } else if (!(ev.modifiers & KEY_MOD_CTRL) &&
                            ((ev.ch >= 0x20 && ev.ch <= 0x7E) || ev.ch >= 0xA0)) {
+                    if (g_sel_all) {
+                        g_len = 0; g_cursor = 0; g_scroll_row = 0; g_text[0] = '\0';
+                        g_sel_all = false; g_modified = true;
+                    }
                     insert_char((char)ev.ch);
                 }
             }
@@ -535,6 +572,7 @@ int main(int argc, char **argv) {
             } else if (g_mode == MODE_EDIT &&
                        ev.mouse_x >= 8 && ev.mouse_x < WIN_W - 8 &&
                        ev.mouse_y >= 42 && ev.mouse_y < 42 + VIS_ROWS * FONT_HEIGHT + 12) {
+                g_sel_all = false;
                 click_to_text_cursor(ev.mouse_x, ev.mouse_y);
             }
         }

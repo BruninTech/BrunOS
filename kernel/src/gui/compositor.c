@@ -192,6 +192,14 @@ static int32_t g_last_icon_click = -1;
 static uint64_t g_last_icon_ms = 0;
 static uint64_t g_last_clock_key = UINT64_MAX;
 
+/* Global shortcut state */
+static bool g_alt_tab_active = false;
+static uint32_t g_alt_tab_ids[GUI_MAX_WINDOWS];
+static uint32_t g_alt_tab_count = 0;
+static uint32_t g_alt_tab_sel = 0;
+static bool g_super_down = false;
+static bool g_super_tainted = false;
+
 static bool g_had_windows = false;
 static bool g_mem_checked = false;
 static uint64_t g_base_pmm = 0;
@@ -798,6 +806,58 @@ static void bb_draw_start_menu(struct g_rect clip) {
     }
 }
 
+static struct g_rect alt_tab_rect(void) {
+    int32_t rows = (int32_t)((g_alt_tab_count > 0) ? g_alt_tab_count : 1u);
+    if (rows > 10) rows = 10;
+    int32_t w = 360;
+    if (w > g_sw - 40) w = g_sw - 40;
+    int32_t h = 38 + rows * 30 + 12;
+    return (struct g_rect){ (g_sw - w) / 2, (g_sh - TASKBAR_H - h) / 2, w, h };
+}
+
+static void bb_draw_alt_tab_overlay(struct g_rect clip) {
+    if (!g_alt_tab_active || g_alt_tab_count == 0) return;
+    struct g_rect ar = alt_tab_rect();
+    struct g_rect av;
+    if (!rect_intersect(ar, clip, &av)) return;
+
+    bb_fill_rect(ar, COL_MENU_BG, clip);
+    bb_fill_rect((struct g_rect){ ar.x, ar.y, ar.w, 1 }, COL_BORDER_ACT, clip);
+    bb_fill_rect((struct g_rect){ ar.x, ar.y + ar.h - 1, ar.w, 1 }, COL_BORDER_ACT, clip);
+    bb_fill_rect((struct g_rect){ ar.x, ar.y, 1, ar.h }, COL_BORDER_ACT, clip);
+    bb_fill_rect((struct g_rect){ ar.x + ar.w - 1, ar.y, 1, ar.h }, COL_BORDER_ACT, clip);
+    bb_fill_rect((struct g_rect){ ar.x + 1, ar.y + 1, ar.w - 2, 32 }, COL_TASKBAR, clip);
+    bb_draw_text(ar.x + 14, ar.y + 9, "Switch Window (Alt+Tab)", COL_LOGO_4, clip);
+
+    uint32_t start = 0;
+    if (g_alt_tab_count > 10u && g_alt_tab_sel >= 10u) {
+        start = g_alt_tab_sel - 9u;
+    }
+    uint32_t shown = 0;
+    for (uint32_t i = start; i < g_alt_tab_count && shown < 10u; i++, shown++) {
+        struct gui_window *w = find_win_by_id_locked(g_alt_tab_ids[i]);
+        if (w == NULL) continue;
+        bool sel = (i == g_alt_tab_sel);
+        struct g_rect row = { ar.x + 8, ar.y + 38 + (int32_t)shown * 30, ar.w - 16, 26 };
+        if (sel) {
+            bb_fill_rect(row, COL_TITLE_ACTIVE, clip);
+        } else if (i == 0) {
+            bb_fill_rect(row, 0x00162238u, clip);
+        }
+        char line[64];
+        if (w->minimized) {
+            ksnprintf(line, sizeof(line), "%s [min]", w->title);
+        } else {
+            ksnprintf(line, sizeof(line), "%s", w->title);
+        }
+        struct g_rect tclip = { row.x + 8, row.y, max_i32(0, row.w - 16), row.h };
+        struct g_rect tc;
+        if (rect_intersect(tclip, clip, &tc)) {
+            bb_draw_text(row.x + 10, row.y + 5, line, sel ? COL_WHITE : COL_TEXT_LIGHT, tc);
+        }
+    }
+}
+
 static void bb_draw_cursor(struct g_rect clip) {
     for (int32_t row = 0; row < CURSOR_H; row++) {
         int32_t py = g_cur_y + row;
@@ -825,6 +885,7 @@ static void compose_rect_locked(struct g_rect clip) {
     bb_draw_taskbar(clip);
     bb_draw_start_menu(clip);
     bb_draw_ctx_menu(clip);
+    bb_draw_alt_tab_overlay(clip);
     bb_draw_cursor(clip);
 }
 
@@ -1289,6 +1350,12 @@ static int64_t destroy_win_locked(struct gui_window *w) {
     if (g_mouse_win_id == wid) {
         g_mouse_win_id = 0;
     }
+    if (g_alt_tab_active) {
+        damage_rect_locked(alt_tab_rect());
+        g_alt_tab_active = false;
+        g_alt_tab_count = 0;
+        g_alt_tab_sel = 0;
+    }
 
     free_win_buffers(w);
     w->used = false;
@@ -1410,6 +1477,26 @@ static struct gui_window *hit_test_window_locked(int32_t x, int32_t y) {
         }
     }
     return NULL;
+}
+
+static void request_close_win_locked(struct gui_window *w,
+                                     uint64_t *out_kill_pid, uint32_t *out_kill_wid) {
+    if (w == NULL) return;
+    uint64_t now = pit_uptime_ms();
+    bool unresponsive = (now - w->last_poll_ms) >= 500ULL;
+    if (w->close_requested && !w->kill_sent && unresponsive) {
+        w->kill_sent = true;
+        *out_kill_pid = w->owner_tid;
+        *out_kill_wid = w->id;
+    } else {
+        w->close_requested = true;
+        w->close_req_ms = now;
+        struct win_event ev;
+        memset(&ev, 0, sizeof(ev));
+        ev.type = WIN_EV_CLOSE;
+        win_push_event_locked(w, &ev);
+        damage_rect_locked(win_close_btn_rect(w));
+    }
 }
 
 static void handle_mouse_click_locked(int32_t mx, int32_t my, uint8_t btns,
@@ -1539,21 +1626,7 @@ static void handle_mouse_click_locked(int32_t mx, int32_t my, uint8_t btns,
     raise_win_locked(w);
 
     if (point_in_rect(mx, my, win_close_btn_rect(w))) {
-        uint64_t now = pit_uptime_ms();
-        bool unresponsive = (now - w->last_poll_ms) >= 500ULL;
-        if (w->close_requested && !w->kill_sent && unresponsive) {
-            w->kill_sent = true;
-            *out_kill_pid = w->owner_tid;
-            *out_kill_wid = w->id;
-        } else {
-            w->close_requested = true;
-            w->close_req_ms = now;
-            struct win_event ev;
-            memset(&ev, 0, sizeof(ev));
-            ev.type = WIN_EV_CLOSE;
-            win_push_event_locked(w, &ev);
-            damage_rect_locked(win_close_btn_rect(w));
-        }
+        request_close_win_locked(w, out_kill_pid, out_kill_wid);
         return;
     }
 
@@ -1698,6 +1771,9 @@ void gui_step(void) {
         }
 
         if (mev.changed) {
+            if (g_super_down) {
+                g_super_tainted = true;
+            }
             if ((mev.changed & MOUSE_BTN_LEFT) && (mev.buttons & MOUSE_BTN_LEFT)) {
                 uint64_t kp = 0;
                 uint32_t kw = 0;
@@ -1761,9 +1837,213 @@ void gui_step(void) {
         spin_unlock_irqrestore(&g_gui_lock, irq);
     }
 
-    /* 2. Drain keyboard events (strictly routed to focused window) */
+    /* 2. Drain keyboard events (global shortcuts + strictly routed to focused window) */
     struct key_event kev;
     while (kbd_pop_event(&kev)) {
+        bool is_super = (kev.keycode == KEY_SUPER_L || kev.keycode == KEY_SUPER_R);
+        bool is_alt   = (kev.keycode == KEY_LALT || kev.keycode == KEY_RALT);
+
+        /* Super/Win key tap toggles Start Menu; holding with another key taints it. */
+        if (is_super) {
+            if (kev.pressed) {
+                g_super_down = true;
+                g_super_tainted = false;
+            } else {
+                if (g_super_down && !g_super_tainted) {
+                    uint64_t irq = spin_lock_irqsave(&g_gui_lock);
+                    if (g_ctx_open) {
+                        damage_rect_locked(ctx_menu_rect());
+                        g_ctx_open = false;
+                        g_ctx_hover = -1;
+                    }
+                    g_start_open = !g_start_open;
+                    g_menu_hover = -1;
+                    damage_rect_locked(start_menu_rect());
+                    damage_rect_locked(start_btn_rect());
+                    spin_unlock_irqrestore(&g_gui_lock, irq);
+                    kprintf("[GUI] Super toggled Start Menu (%s)\n", g_start_open ? "open" : "closed");
+                }
+                g_super_down = false;
+                g_super_tainted = false;
+            }
+            continue;
+        }
+        if (kev.pressed && g_super_down) {
+            g_super_tainted = true;
+        }
+
+        /* Esc closes open context/Start menu before reaching focused app. */
+        if (kev.pressed && kev.keycode == KEY_ESC && !g_alt_tab_active) {
+            bool closed_menu = false;
+            uint64_t irq = spin_lock_irqsave(&g_gui_lock);
+            if (g_ctx_open) {
+                damage_rect_locked(ctx_menu_rect());
+                g_ctx_open = false;
+                g_ctx_hover = -1;
+                closed_menu = true;
+            } else if (g_start_open) {
+                damage_rect_locked(start_menu_rect());
+                damage_rect_locked(start_btn_rect());
+                g_start_open = false;
+                g_menu_hover = -1;
+                closed_menu = true;
+            }
+            spin_unlock_irqrestore(&g_gui_lock, irq);
+            if (closed_menu) {
+                kprintf("[GUI] Esc closed menu\n");
+                continue;
+            }
+        }
+
+        /* Alt+Tab / Alt+Shift+Tab window switcher overlay. */
+        if (kev.pressed && kev.keycode == KEY_TAB &&
+            (kev.modifiers & KEY_MOD_ALT) && !(kev.modifiers & KEY_MOD_CTRL)) {
+            uint64_t irq = spin_lock_irqsave(&g_gui_lock);
+            if (g_zcount > 0) {
+                bool back = (kev.modifiers & KEY_MOD_SHIFT) != 0;
+                if (!g_alt_tab_active) {
+                    if (g_ctx_open) {
+                        damage_rect_locked(ctx_menu_rect());
+                        g_ctx_open = false;
+                        g_ctx_hover = -1;
+                    }
+                    if (g_start_open) {
+                        damage_rect_locked(start_menu_rect());
+                        damage_rect_locked(start_btn_rect());
+                        g_start_open = false;
+                        g_menu_hover = -1;
+                    }
+                    g_alt_tab_count = 0;
+                    if (g_focused_id != 0) {
+                        struct gui_window *fw = find_win_by_id_locked(g_focused_id);
+                        if (fw != NULL && fw->used) {
+                            g_alt_tab_ids[g_alt_tab_count++] = fw->id;
+                        }
+                    }
+                    for (int i = (int)g_zcount - 1; i >= 0; i--) {
+                        struct gui_window *w = &g_wins[g_zorder[i]];
+                        if (w->used && w->id != g_focused_id &&
+                            g_alt_tab_count < GUI_MAX_WINDOWS) {
+                            g_alt_tab_ids[g_alt_tab_count++] = w->id;
+                        }
+                    }
+                    if (g_alt_tab_count > 0) {
+                        g_alt_tab_active = true;
+                        g_alt_tab_sel = (g_alt_tab_count > 1u)
+                            ? (back ? (g_alt_tab_count - 1u) : 1u)
+                            : 0u;
+                    }
+                } else {
+                    damage_rect_locked(alt_tab_rect());
+                    if (back) {
+                        g_alt_tab_sel = (g_alt_tab_sel + g_alt_tab_count - 1u) % g_alt_tab_count;
+                    } else {
+                        g_alt_tab_sel = (g_alt_tab_sel + 1u) % g_alt_tab_count;
+                    }
+                }
+                if (g_alt_tab_active) {
+                    damage_rect_locked(alt_tab_rect());
+                }
+            }
+            spin_unlock_irqrestore(&g_gui_lock, irq);
+            continue;
+        }
+
+        if (g_alt_tab_active) {
+            if (kev.pressed && kev.keycode == KEY_ESC) {
+                uint64_t irq = spin_lock_irqsave(&g_gui_lock);
+                damage_rect_locked(alt_tab_rect());
+                g_alt_tab_active = false;
+                g_alt_tab_count = 0;
+                g_alt_tab_sel = 0;
+                spin_unlock_irqrestore(&g_gui_lock, irq);
+                continue;
+            }
+            if (!kev.pressed && is_alt && (kev.modifiers & KEY_MOD_ALT) == 0) {
+                uint32_t old_focus = 0;
+                uint32_t new_focus = 0;
+                char sw_title[GUI_TITLE_MAX];
+                sw_title[0] = '\0';
+                uint64_t irq = spin_lock_irqsave(&g_gui_lock);
+                damage_rect_locked(alt_tab_rect());
+                old_focus = g_focused_id;
+                if (g_alt_tab_sel < g_alt_tab_count) {
+                    struct gui_window *sw = find_win_by_id_locked(g_alt_tab_ids[g_alt_tab_sel]);
+                    if (sw != NULL) {
+                        new_focus = sw->id;
+                        strncpy(sw_title, sw->title, GUI_TITLE_MAX - 1);
+                        sw_title[GUI_TITLE_MAX - 1] = '\0';
+                        raise_win_locked(sw);
+                    }
+                }
+                g_alt_tab_active = false;
+                g_alt_tab_count = 0;
+                g_alt_tab_sel = 0;
+                /* If focus did not change, forward Alt UP so modifier never stays stuck. */
+                if (new_focus != 0 && new_focus == old_focus) {
+                    struct gui_window *fw = find_win_by_id_locked(new_focus);
+                    if (fw != NULL && !fw->minimized) {
+                        struct win_event wev;
+                        memset(&wev, 0, sizeof(wev));
+                        wev.type = WIN_EV_KEY_UP;
+                        wev.keycode = kev.keycode;
+                        wev.scancode = kev.scancode;
+                        wev.extended = kev.extended;
+                        wev.modifiers = kev.modifiers;
+                        wev.ch = 0;
+                        win_push_event_locked(fw, &wev);
+                    }
+                }
+                spin_unlock_irqrestore(&g_gui_lock, irq);
+                if (new_focus != 0) {
+                    kprintf("[GUI] Alt+Tab switched to id=%u '%s'\n", new_focus, sw_title);
+                }
+                continue;
+            }
+            if (kev.pressed) {
+                continue;
+            }
+        }
+
+        /* Alt+F4 closes focused window (same flow as clicking X). */
+        if (kev.pressed && kev.keycode == KEY_F4 && (kev.modifiers & KEY_MOD_ALT)) {
+            uint64_t kp = 0;
+            uint32_t kw = 0;
+            uint64_t irq = spin_lock_irqsave(&g_gui_lock);
+            struct gui_window *fw = find_win_by_id_locked(g_focused_id);
+            if (fw != NULL) {
+                request_close_win_locked(fw, &kp, &kw);
+            }
+            spin_unlock_irqrestore(&g_gui_lock, irq);
+            if (kp != 0 && kill_count < GUI_MAX_WINDOWS) {
+                kill_pids[kill_count] = kp;
+                kill_wids[kill_count] = kw;
+                kill_count++;
+            }
+            continue;
+        }
+
+        /* Ctrl+Alt+T opens a new Terminal. */
+        if (kev.pressed && kev.keycode == KEY_T &&
+            (kev.modifiers & KEY_MOD_CTRL) && (kev.modifiers & KEY_MOD_ALT)) {
+            uint64_t irq = spin_lock_irqsave(&g_gui_lock);
+            if (g_ctx_open) {
+                damage_rect_locked(ctx_menu_rect());
+                g_ctx_open = false;
+                g_ctx_hover = -1;
+            }
+            if (g_start_open) {
+                damage_rect_locked(start_menu_rect());
+                damage_rect_locked(start_btn_rect());
+                g_start_open = false;
+                g_menu_hover = -1;
+            }
+            spin_unlock_irqrestore(&g_gui_lock, irq);
+            kprintf("[GUI] Ctrl+Alt+T launching Terminal\n");
+            hotkey_spawn = "/initrd/bin/terminal.elf";
+            continue;
+        }
+
         if (kev.pressed && kev.keycode == KEY_F2) {
             kbd_toggle_layout();
             uint64_t irq = spin_lock_irqsave(&g_gui_lock);
@@ -1917,6 +2197,11 @@ void gui_suspend(void) {
     g_ctx_hover = -1;
     g_dragging = false;
     g_mouse_win_id = 0;
+    g_alt_tab_active = false;
+    g_alt_tab_count = 0;
+    g_alt_tab_sel = 0;
+    g_super_down = false;
+    g_super_tainted = false;
     spin_unlock_irqrestore(&g_gui_lock, irq);
 }
 

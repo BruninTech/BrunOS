@@ -31,6 +31,8 @@ static bool is_modifier_key(uint16_t key) {
     case KEY_RCTRL:
     case KEY_LALT:
     case KEY_RALT:
+    case KEY_SUPER_L:
+    case KEY_SUPER_R:
     case KEY_CAPS_LOCK:
         return true;
     default:
