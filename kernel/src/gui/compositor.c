@@ -44,9 +44,9 @@
 #define START_MENU_W      (START_MENU_COL_W * 2 + 4)
 #define START_MENU_ROWS   8
 #define START_MENU_ITEM_H 36
-#define START_MENU_ITEMS  12
+#define START_MENU_ITEMS  13
 #define START_MENU_H      (START_MENU_ROWS * START_MENU_ITEM_H + 12)
-#define DESKTOP_ICON_CNT  8
+#define DESKTOP_ICON_CNT  9
 #define DESKTOP_ICON_X    20
 #define DESKTOP_ICON_Y0   24
 #define DESKTOP_ICON_W    72
@@ -219,6 +219,7 @@ static const char *const g_menu_labels[START_MENU_ITEMS] = {
     "Reboot",
     "Calculator",
     "Paint",
+    "Task Manager",
     "Wallpaper",
     "Shortcuts"
 };
@@ -231,7 +232,8 @@ static const char *const g_icon_labels[DESKTOP_ICON_CNT] = {
     "DOOM",
     "Music",
     "Calc",
-    "Paint"
+    "Paint",
+    "Tasks"
 };
 
 static const char *const g_app_paths[DESKTOP_ICON_CNT] = {
@@ -242,7 +244,8 @@ static const char *const g_app_paths[DESKTOP_ICON_CNT] = {
     "/initrd/bin/doom_launcher.elf",
     "/initrd/bin/music.elf",
     "/initrd/bin/calc.elf",
-    "/initrd/bin/paint.elf"
+    "/initrd/bin/paint.elf",
+    "/initrd/bin/taskmgr.elf"
 };
 
 static inline uint64_t align_up_page(uint64_t v) {
@@ -634,6 +637,13 @@ static void bb_draw_desktop_icon(int idx, struct g_rect clip) {
         bb_fill_rect((struct g_rect){ ix + 25, iy + 11, 6,  8  }, 0x0022C55Eu, clip);
         bb_fill_rect((struct g_rect){ ix + 5,  iy + 21, 14, 7  }, 0x003B82F6u, clip);
         bb_fill_rect((struct g_rect){ ix + 22, iy + 21, 9,  7  }, 0x00A855F7u, clip);
+    } else if (idx == 8) {
+        /* Task Manager icon: dark monitor with live green bar chart */
+        bb_fill_rect((struct g_rect){ ix + 1,  iy + 2,  34, 30 }, 0x000F172Au, clip);
+        bb_fill_rect((struct g_rect){ ix + 1,  iy + 2,  34, 5  }, 0x0038BDF8u, clip);
+        bb_fill_rect((struct g_rect){ ix + 5,  iy + 20, 6,  8  }, 0x0022C55Eu, clip);
+        bb_fill_rect((struct g_rect){ ix + 14, iy + 13, 6,  15 }, 0x004ADE80u, clip);
+        bb_fill_rect((struct g_rect){ ix + 23, iy + 16, 6,  12 }, 0x0038BDF8u, clip);
     }
 
     const char *lbl = g_icon_labels[idx];
@@ -1750,8 +1760,10 @@ static void execute_menu_action(int action) {
     } else if (action == 9) {
         (void)process_spawn_path("/initrd/bin/paint.elf", 0, NULL);
     } else if (action == 10) {
-        (void)process_spawn_path("/initrd/bin/wallpaper.elf", 0, NULL);
+        (void)process_spawn_path("/initrd/bin/taskmgr.elf", 0, NULL);
     } else if (action == 11) {
+        (void)process_spawn_path("/initrd/bin/wallpaper.elf", 0, NULL);
+    } else if (action == 12) {
         static const char *const sargv[3] = { "about", "--shortcuts", NULL };
         (void)process_spawn_path("/initrd/bin/about.elf", 2, sargv);
     }
