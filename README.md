@@ -19,14 +19,45 @@ It features a double-buffered desktop compositor inspired by Windows 8.1, Ring 3
 - **Userspace:** Ring 3 execution via `SYSCALL`/`SYSRET` (per-process address spaces, strict user pointer validation, crash isolation), ELF64 loader, pipes/mini-PTY, and a freestanding `libc` supporting `stdio`, `stdlib`, `string`, `math`, and window/audio syscalls.
 - **Filesystems & Storage:** Unified VFS combining a read-only USTAR `initrd` (`/initrd`), writable RAMFS (`/`), and persistent FAT32 with Long File Names (`/disk`) over ATA/IDE PIO and USB Mass Storage. Write safety locks RW access strictly to volumes labeled `BRUNOS64`.
 - **Shell (`brunsh`):** Runs in Ring 3 both in text mode and inside the GUI Terminal, with `help`, `ls`, `cd`, `pwd`, `cat`, `echo`, `mkdir`, `rm`, `cp`, `mv`, `clear`, `mem`, `fetch` (fastfetch-style with real detected info), `desktop`, `exit`, `reboot`, line editing, command history, tab completion, `Ctrl+C`, and ABNT2 accent support.
-- **GUI & Apps:** Double-buffered dirty-rect compositor with a crisp 12×19 arrow cursor, draggable/minimizable/closable windows, taskbar with live clock and layout indicator, Start menu, context menu, and force-close for unresponsive apps. Includes:
+- **GUI & Apps:** Double-buffered dirty-rect compositor with a crisp 12×19 arrow cursor, draggable/minimizable/closable windows, taskbar with live clock and layout indicator, 2-column Start menu and 2-column desktop icons (fit cleanly at both `1024×768` and `800×600`), `Alt+Tab` window switcher overlay, context menu, and force-close for unresponsive apps. Includes:
   - **Terminal** (runs `brunsh` over pipes with 200-line scrollback)
-  - **File Manager** (browse, create, rename, delete, open files)
-  - **Text Editor** (open, save, unsaved-changes prompt, blinking cursor with arrow & click navigation)
-  - **Music Player** (WAV and MP3 via `minimp3`, seek, playlist, volume, plays while minimized)
+  - **File Manager** (browse, create, rename, delete with confirm, refresh, open text files in Editor and images in Image Viewer)
+  - **Text Editor** (open, save, unsaved-changes prompt, blinking cursor with arrow & click navigation, `Ctrl+N`/`O`/`S`/`A`)
+  - **Calculator** (mouse & keyboard, main + numpad, `%`, `+/-`, `sqrt`, graceful div-by-zero/overflow)
+  - **Paint** (Pencil, Eraser, Line, Rect, FRect, Circle, iterative Fill, Picker, brush sizes, 16-color palette + RGB mixer, 5-level Undo, open PNG/JPEG/BMP, save 24-bit BMP)
+  - **Task Manager** (live CPU % bar + sparkline graph, RAM/uptime/window counts, `SYS_PROC_LIST`, safe `End Task`)
+  - **Image Viewer** (PNG/JPEG/BMP via `stb_image`, prev/next, Fit/1:1/zoom/pan, corrupt-file guard, Set as Wallpaper)
+  - **Minesweeper** (Beginner/Intermediate/Expert, safe first click, flood-fill, flags, chord-click, timer)
+  - **Snake** (Arrow/WASD, turn queue, Pause, speed choice, persistent best score, **Walls ON / OFF wrap toggle**)
+  - **Music Player** (WAV and MP3 via `minimp3`, seek, playlist, volume, keyboard controls, plays while minimized)
   - **DOOM Launcher & DOOM** (1x/2x/3x scale windows, full press/release controls, 35 tics/s, SFX, persistent saves/config)
   - **Wallpaper Settings** (solid colors + PNG/JPEG/BMP scaling & caching via `stb_image`)
-  - **Time & Clock Settings**, **Hardware Info**, **Input Diagnostics**, and **About BrunOS**
+  - **Time & Clock Settings**, **Hardware Info**, **Input Diagnostics**, and **About BrunOS** (with **Shortcuts** reference)
+
+## Keyboard Shortcuts
+
+| Scope | Shortcut | Action |
+| --- | --- | --- |
+| **Global** | `Alt+Tab` / `Alt+Shift+Tab` | Cycle open windows with switcher overlay (un-minimizes selected) |
+| **Global** | `Alt+F4` | Close focused window (force-closes hung windows on 2nd press) |
+| **Global** | `Super` / `Win` (tap) | Toggle Start Menu |
+| **Global** | `Esc` | Close open Start Menu / context menu |
+| **Global** | `Ctrl+Alt+T` | Open a new Terminal |
+| **Global** | `Alt+F1` | Switch to text-mode `brunsh` |
+| **Global** | `F2` | Toggle ABNT2 / US keyboard layout |
+| **Text Editor** | `Ctrl+N` / `Ctrl+O` / `Ctrl+S` | New / Open / Save (respects unsaved-changes prompt) |
+| **Text Editor** | `Ctrl+A` | Select all |
+| **File Manager** | `Enter` / `Backspace` | Open selected / go to parent folder |
+| **File Manager** | `F5` / `Delete` | Refresh directory / delete selected (with confirm bar) |
+| **Music Player** | `Space` | Play / Pause |
+| **Music Player** | `Left` / `Right` | Seek −5 s / +5 s |
+| **Music Player** | `Up` / `Down` | Volume +10% / −10% |
+| **Music Player** | `N` / `P` (or `Ctrl+Right`/`Left`) | Next / Previous track |
+| **Paint** | `Ctrl+Z` / `Ctrl+O` / `Ctrl+S` | Undo / Open / Save BMP |
+| **Task Manager** | `F5` / `Delete` | Refresh / End selected user task |
+| **Image Viewer** | `Left` / `Right`, `+`/`-`, `F`, `1`, `Ctrl+O` | Prev/Next, Zoom, Fit, 1:1, Open |
+| **Minesweeper** | `1`/`2`/`3`, `R` | Difficulty / New Game |
+| **Snake** | Arrows/`WASD`, `B`, `Space`/`P`, `R` | Move, toggle Walls/Wrap, Pause, Restart |
 - **Audio:** AC97 driver with a multi-client kernel mixer and userspace audio API.
 - **Input & USB:** Brazilian ABNT2 (default, with dead keys & accents) and US (`F2` toggle) keyboard layouts; hardened PS/2 touchpad driver with AUX-only reset (`0xD4 0xFF`), Synaptics/Elantech/ALPS vendor detection, and broken-packet quarantine; xHCI USB stack with BIOS handoff, Intel port routing, external hubs, multi-device HID keyboards/mice with hotplug, and USB Mass Storage (BOT/SCSI).
 

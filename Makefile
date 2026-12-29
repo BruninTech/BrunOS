@@ -330,6 +330,7 @@ test: $(ISO) $(SHELL_ISO) $(TEST_ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_hw_fixes.sh $(ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_usb_stack.sh $(ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_shortcuts.sh $(ISO)
+	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_more_apps.sh $(ISO)
 
 clean:
 	rm -rf build serial.log /tmp/brunos-mon.sock
