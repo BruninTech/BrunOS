@@ -44,7 +44,7 @@ USER_CRT0_OBJ := build/obj/user/libc/crt0.asm.o
 USER_TEST_NAMES := hello float_a float_b crash_div0 crash_kmem bad_syscall argv_echo fd_leak_crash fs_test gui_crash gui_hung stdin_echo audio_mix_test
 USER_TEST_ELFS := $(patsubst %,build/user/tests/%.elf,$(USER_TEST_NAMES))
 
-USER_APP_NAMES := brunsh spin gui_demo gui_paint terminal filemgr editor about doom_launcher timeset hwinfo inputdiag calc
+USER_APP_NAMES := brunsh spin gui_demo terminal filemgr editor about doom_launcher timeset hwinfo inputdiag calc
 USER_APP_ELFS := $(patsubst %,build/user/apps/%.elf,$(USER_APP_NAMES))
 
 DOOM_SRC_NAMES := dummy am_map doomdef doomstat dstrings d_event d_items d_iwad d_loop d_main \
@@ -75,6 +75,10 @@ MINIMP3_CFLAGS := --target=x86_64-elf -std=gnu11 -g -O2 \
 WALLPAPER_MAIN_OBJ := build/obj/user/apps/wallpaper/main.o
 WALLPAPER_STB_OBJ := build/obj/user/apps/wallpaper/stb_impl.o
 WALLPAPER_ELF := build/user/apps/wallpaper.elf
+
+PAINT_MAIN_OBJ := build/obj/user/apps/paint/main.o
+PAINT_STB_OBJ := build/obj/user/apps/paint/stb_impl.o
+PAINT_ELF := build/user/apps/paint.elf
 
 STB_CFLAGS := --target=x86_64-elf -std=gnu11 -g -O2 \
               -ffreestanding -fno-stack-protector -fno-stack-check -fno-lto -fno-PIC \
@@ -185,11 +189,23 @@ $(WALLPAPER_ELF): $(WALLPAPER_MAIN_OBJ) $(WALLPAPER_STB_OBJ) $(USER_CRT0_OBJ) $(
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) $(USER_CRT0_OBJ) $(WALLPAPER_MAIN_OBJ) $(WALLPAPER_STB_OBJ) $(USER_LIBC_OBJS) -o $@
 
-$(INITRD_TAR): $(USER_TEST_ELFS) $(USER_APP_ELFS) $(DOOM_ELF) $(WALLPAPER_ELF) $(MUSIC_ELF) $(INITRD_STATIC_FILES)
+$(PAINT_STB_OBJ): user/apps/paint/stb_impl.c vendor/stb/stb_image.h
+	@mkdir -p $(dir $@)
+	$(CC) $(STB_CFLAGS) -c $< -o $@
+
+$(PAINT_MAIN_OBJ): user/apps/paint/main.c vendor/stb/stb_image.h
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -Ivendor/stb -c $< -o $@
+
+$(PAINT_ELF): $(PAINT_MAIN_OBJ) $(PAINT_STB_OBJ) $(USER_CRT0_OBJ) $(USER_LIBC_OBJS) user/linker.ld
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) $(USER_CRT0_OBJ) $(PAINT_MAIN_OBJ) $(PAINT_STB_OBJ) $(USER_LIBC_OBJS) -o $@
+
+$(INITRD_TAR): $(USER_TEST_ELFS) $(USER_APP_ELFS) $(DOOM_ELF) $(WALLPAPER_ELF) $(MUSIC_ELF) $(PAINT_ELF) $(INITRD_STATIC_FILES)
 	rm -rf $(INITRD_ROOT)
 	mkdir -p $(INITRD_ROOT)/bin $(INITRD_ROOT)/tests
 	cp -r initrd/. $(INITRD_ROOT)/
-	cp $(USER_APP_ELFS) $(DOOM_ELF) $(WALLPAPER_ELF) $(MUSIC_ELF) $(INITRD_ROOT)/bin/
+	cp $(USER_APP_ELFS) $(DOOM_ELF) $(WALLPAPER_ELF) $(MUSIC_ELF) $(PAINT_ELF) $(INITRD_ROOT)/bin/
 	cp $(USER_TEST_ELFS) $(INITRD_ROOT)/tests/
 	tar --format=ustar -cf $(INITRD_TAR) -C $(INITRD_ROOT) .
 

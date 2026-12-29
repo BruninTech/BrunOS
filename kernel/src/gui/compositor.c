@@ -44,9 +44,9 @@
 #define START_MENU_W      (START_MENU_COL_W * 2 + 4)
 #define START_MENU_ROWS   8
 #define START_MENU_ITEM_H 36
-#define START_MENU_ITEMS  11
+#define START_MENU_ITEMS  12
 #define START_MENU_H      (START_MENU_ROWS * START_MENU_ITEM_H + 12)
-#define DESKTOP_ICON_CNT  7
+#define DESKTOP_ICON_CNT  8
 #define DESKTOP_ICON_X    20
 #define DESKTOP_ICON_Y0   24
 #define DESKTOP_ICON_W    72
@@ -218,6 +218,7 @@ static const char *const g_menu_labels[START_MENU_ITEMS] = {
     "Switch to brunsh",
     "Reboot",
     "Calculator",
+    "Paint",
     "Wallpaper",
     "Shortcuts"
 };
@@ -229,7 +230,8 @@ static const char *const g_icon_labels[DESKTOP_ICON_CNT] = {
     "About",
     "DOOM",
     "Music",
-    "Calc"
+    "Calc",
+    "Paint"
 };
 
 static const char *const g_app_paths[DESKTOP_ICON_CNT] = {
@@ -239,7 +241,8 @@ static const char *const g_app_paths[DESKTOP_ICON_CNT] = {
     "/initrd/bin/about.elf",
     "/initrd/bin/doom_launcher.elf",
     "/initrd/bin/music.elf",
-    "/initrd/bin/calc.elf"
+    "/initrd/bin/calc.elf",
+    "/initrd/bin/paint.elf"
 };
 
 static inline uint64_t align_up_page(uint64_t v) {
@@ -622,6 +625,15 @@ static void bb_draw_desktop_icon(int idx, struct g_rect clip) {
                              (c == 2 && r == 1) ? 0x000078D7u : COL_WHITE, clip);
             }
         }
+    } else if (idx == 7) {
+        /* Paint icon: white canvas with colorful swatch dots & diagonal brush */
+        bb_fill_rect((struct g_rect){ ix + 1,  iy + 2,  34, 30 }, 0x00E5E7EBu, clip);
+        bb_fill_rect((struct g_rect){ ix + 1,  iy + 2,  34, 5  }, 0x000078D7u, clip);
+        bb_fill_rect((struct g_rect){ ix + 5,  iy + 11, 8,  8  }, 0x00EF4444u, clip);
+        bb_fill_rect((struct g_rect){ ix + 15, iy + 11, 8,  8  }, 0x00F59E0Bu, clip);
+        bb_fill_rect((struct g_rect){ ix + 25, iy + 11, 6,  8  }, 0x0022C55Eu, clip);
+        bb_fill_rect((struct g_rect){ ix + 5,  iy + 21, 14, 7  }, 0x003B82F6u, clip);
+        bb_fill_rect((struct g_rect){ ix + 22, iy + 21, 9,  7  }, 0x00A855F7u, clip);
     }
 
     const char *lbl = g_icon_labels[idx];
@@ -1736,8 +1748,10 @@ static void execute_menu_action(int action) {
     } else if (action == 8) {
         (void)process_spawn_path("/initrd/bin/calc.elf", 0, NULL);
     } else if (action == 9) {
-        (void)process_spawn_path("/initrd/bin/wallpaper.elf", 0, NULL);
+        (void)process_spawn_path("/initrd/bin/paint.elf", 0, NULL);
     } else if (action == 10) {
+        (void)process_spawn_path("/initrd/bin/wallpaper.elf", 0, NULL);
+    } else if (action == 11) {
         static const char *const sargv[3] = { "about", "--shortcuts", NULL };
         (void)process_spawn_path("/initrd/bin/about.elf", 2, sargv);
     }
