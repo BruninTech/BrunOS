@@ -80,6 +80,10 @@ PAINT_MAIN_OBJ := build/obj/user/apps/paint/main.o
 PAINT_STB_OBJ := build/obj/user/apps/paint/stb_impl.o
 PAINT_ELF := build/user/apps/paint.elf
 
+IMGVIEW_MAIN_OBJ := build/obj/user/apps/imgview/main.o
+IMGVIEW_STB_OBJ := build/obj/user/apps/imgview/stb_impl.o
+IMGVIEW_ELF := build/user/apps/imgview.elf
+
 STB_CFLAGS := --target=x86_64-elf -std=gnu11 -g -O2 \
               -ffreestanding -fno-stack-protector -fno-stack-check -fno-lto -fno-PIC \
               -m64 -march=x86-64 -msse -msse2 -mno-red-zone \
@@ -201,11 +205,23 @@ $(PAINT_ELF): $(PAINT_MAIN_OBJ) $(PAINT_STB_OBJ) $(USER_CRT0_OBJ) $(USER_LIBC_OB
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) $(USER_CRT0_OBJ) $(PAINT_MAIN_OBJ) $(PAINT_STB_OBJ) $(USER_LIBC_OBJS) -o $@
 
-$(INITRD_TAR): $(USER_TEST_ELFS) $(USER_APP_ELFS) $(DOOM_ELF) $(WALLPAPER_ELF) $(MUSIC_ELF) $(PAINT_ELF) $(INITRD_STATIC_FILES)
+$(IMGVIEW_STB_OBJ): user/apps/imgview/stb_impl.c vendor/stb/stb_image.h
+	@mkdir -p $(dir $@)
+	$(CC) $(STB_CFLAGS) -c $< -o $@
+
+$(IMGVIEW_MAIN_OBJ): user/apps/imgview/main.c vendor/stb/stb_image.h
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -Ivendor/stb -c $< -o $@
+
+$(IMGVIEW_ELF): $(IMGVIEW_MAIN_OBJ) $(IMGVIEW_STB_OBJ) $(USER_CRT0_OBJ) $(USER_LIBC_OBJS) user/linker.ld
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) $(USER_CRT0_OBJ) $(IMGVIEW_MAIN_OBJ) $(IMGVIEW_STB_OBJ) $(USER_LIBC_OBJS) -o $@
+
+$(INITRD_TAR): $(USER_TEST_ELFS) $(USER_APP_ELFS) $(DOOM_ELF) $(WALLPAPER_ELF) $(MUSIC_ELF) $(PAINT_ELF) $(IMGVIEW_ELF) $(INITRD_STATIC_FILES)
 	rm -rf $(INITRD_ROOT)
 	mkdir -p $(INITRD_ROOT)/bin $(INITRD_ROOT)/tests
 	cp -r initrd/. $(INITRD_ROOT)/
-	cp $(USER_APP_ELFS) $(DOOM_ELF) $(WALLPAPER_ELF) $(MUSIC_ELF) $(PAINT_ELF) $(INITRD_ROOT)/bin/
+	cp $(USER_APP_ELFS) $(DOOM_ELF) $(WALLPAPER_ELF) $(MUSIC_ELF) $(PAINT_ELF) $(IMGVIEW_ELF) $(INITRD_ROOT)/bin/
 	cp $(USER_TEST_ELFS) $(INITRD_ROOT)/tests/
 	tar --format=ustar -cf $(INITRD_TAR) -C $(INITRD_ROOT) .
 

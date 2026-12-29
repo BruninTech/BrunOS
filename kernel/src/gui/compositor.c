@@ -44,9 +44,9 @@
 #define START_MENU_W      (START_MENU_COL_W * 2 + 4)
 #define START_MENU_ROWS   8
 #define START_MENU_ITEM_H 36
-#define START_MENU_ITEMS  13
+#define START_MENU_ITEMS  14
 #define START_MENU_H      (START_MENU_ROWS * START_MENU_ITEM_H + 12)
-#define DESKTOP_ICON_CNT  9
+#define DESKTOP_ICON_CNT  10
 #define DESKTOP_ICON_X    20
 #define DESKTOP_ICON_Y0   24
 #define DESKTOP_ICON_W    72
@@ -220,6 +220,7 @@ static const char *const g_menu_labels[START_MENU_ITEMS] = {
     "Calculator",
     "Paint",
     "Task Manager",
+    "Image Viewer",
     "Wallpaper",
     "Shortcuts"
 };
@@ -233,7 +234,8 @@ static const char *const g_icon_labels[DESKTOP_ICON_CNT] = {
     "Music",
     "Calc",
     "Paint",
-    "Tasks"
+    "Tasks",
+    "Images"
 };
 
 static const char *const g_app_paths[DESKTOP_ICON_CNT] = {
@@ -245,7 +247,8 @@ static const char *const g_app_paths[DESKTOP_ICON_CNT] = {
     "/initrd/bin/music.elf",
     "/initrd/bin/calc.elf",
     "/initrd/bin/paint.elf",
-    "/initrd/bin/taskmgr.elf"
+    "/initrd/bin/taskmgr.elf",
+    "/initrd/bin/imgview.elf"
 };
 
 static inline uint64_t align_up_page(uint64_t v) {
@@ -644,6 +647,14 @@ static void bb_draw_desktop_icon(int idx, struct g_rect clip) {
         bb_fill_rect((struct g_rect){ ix + 5,  iy + 20, 6,  8  }, 0x0022C55Eu, clip);
         bb_fill_rect((struct g_rect){ ix + 14, iy + 13, 6,  15 }, 0x004ADE80u, clip);
         bb_fill_rect((struct g_rect){ ix + 23, iy + 16, 6,  12 }, 0x0038BDF8u, clip);
+    } else if (idx == 9) {
+        /* Image Viewer icon: sky frame with sun and flat mountains */
+        bb_fill_rect((struct g_rect){ ix + 1,  iy + 2,  34, 30 }, 0x000284C7u, clip);
+        bb_fill_rect((struct g_rect){ ix + 3,  iy + 4,  30, 26 }, 0x0038BDF8u, clip);
+        bb_fill_rect((struct g_rect){ ix + 22, iy + 8,  7,  7  }, 0x00FDE047u, clip);
+        bb_fill_rect((struct g_rect){ ix + 3,  iy + 21, 30, 9  }, 0x0015803Du, clip);
+        bb_fill_rect((struct g_rect){ ix + 7,  iy + 17, 10, 5  }, 0x0016A34Au, clip);
+        bb_fill_rect((struct g_rect){ ix + 18, iy + 15, 10, 7  }, 0x0014532Du, clip);
     }
 
     const char *lbl = g_icon_labels[idx];
@@ -1762,8 +1773,10 @@ static void execute_menu_action(int action) {
     } else if (action == 10) {
         (void)process_spawn_path("/initrd/bin/taskmgr.elf", 0, NULL);
     } else if (action == 11) {
-        (void)process_spawn_path("/initrd/bin/wallpaper.elf", 0, NULL);
+        (void)process_spawn_path("/initrd/bin/imgview.elf", 0, NULL);
     } else if (action == 12) {
+        (void)process_spawn_path("/initrd/bin/wallpaper.elf", 0, NULL);
+    } else if (action == 13) {
         static const char *const sargv[3] = { "about", "--shortcuts", NULL };
         (void)process_spawn_path("/initrd/bin/about.elf", 2, sargv);
     }

@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 #define WIN_W       520
@@ -132,6 +133,15 @@ static void load_dir(void) {
     snprintf(g_status, sizeof(g_status), "%d item(s)", g_count);
 }
 
+static bool is_image_file(const char *name) {
+    const char *dot = strrchr(name, '.');
+    if (dot == NULL) return false;
+    return strcasecmp(dot, ".png") == 0 ||
+           strcasecmp(dot, ".jpg") == 0 ||
+           strcasecmp(dot, ".jpeg") == 0 ||
+           strcasecmp(dot, ".bmp") == 0;
+}
+
 static void open_selected(void) {
     if (g_count == 0 || g_sel < 0 || g_sel >= g_count) return;
     char full[VFS_PATH_MAX];
@@ -139,6 +149,14 @@ static void open_selected(void) {
     if (g_entries[g_sel].type == VFS_TYPE_DIR) {
         strcpy(g_cwd, full);
         load_dir();
+    } else if (is_image_file(g_entries[g_sel].name)) {
+        const char *argv[3] = { "imgview", full, NULL };
+        int64_t pid = spawn("/initrd/bin/imgview.elf", argv);
+        if (pid < 0) {
+            snprintf(g_status, sizeof(g_status), "spawn imgview err=%ld", pid);
+        } else {
+            snprintf(g_status, sizeof(g_status), "Viewing %s", g_entries[g_sel].name);
+        }
     } else {
         const char *argv[3] = { "editor", full, NULL };
         int64_t pid = spawn("/initrd/bin/editor.elf", argv);
