@@ -10,9 +10,10 @@
 #define USB_MAX_HID 8
 
 enum hid_kind {
-    HID_NONE  = 0,
-    HID_KBD   = 1,
-    HID_MOUSE = 2
+    HID_NONE   = 0,
+    HID_KBD    = 1,
+    HID_MOUSE  = 2,
+    HID_TABLET = 3
 };
 
 struct usb_hid_dev {
@@ -173,6 +174,14 @@ static void handle_mouse_report(const uint8_t *rpt, uint32_t len) {
     mouse_inject_relative((int32_t)dx, (int32_t)dy, buttons);
 }
 
+static void handle_tablet_report(const uint8_t *rpt, uint32_t len) {
+    if (len < 5u) return;
+    uint8_t buttons = (uint8_t)(rpt[0] & 0x07u);
+    uint16_t abs_x = (uint16_t)rpt[1] | ((uint16_t)rpt[2] << 8);
+    uint16_t abs_y = (uint16_t)rpt[3] | ((uint16_t)rpt[4] << 8);
+    mouse_inject_absolute(abs_x, abs_y, buttons);
+}
+
 static void hid_intr_callback(void *ctx, uint32_t cc, uint32_t remaining) {
     struct usb_hid_dev *h = (struct usb_hid_dev *)ctx;
     if (!h || !h->used || !h->dev || !h->dev->active) {
@@ -184,6 +193,8 @@ static void hid_intr_callback(void *ctx, uint32_t cc, uint32_t remaining) {
             handle_kbd_report(h, h->buf_va, actual);
         } else if (h->kind == HID_MOUSE) {
             handle_mouse_report(h->buf_va, actual);
+        } else if (h->kind == HID_TABLET) {
+            handle_tablet_report(h->buf_va, actual);
         }
     }
     /* Immediately re-queue next Interrupt IN TRB for continuous HID input. */
@@ -212,7 +223,12 @@ bool usb_hid_attach(struct usb_device *dev, const struct usb_iface_info *iface) 
     enum hid_kind kind = HID_NONE;
     if (iface->proto == 0x01u) kind = HID_KBD;
     else if (iface->proto == 0x02u) kind = HID_MOUSE;
-    else return false;
+    else if (iface->sub == 0x00u && iface->proto == 0x00u &&
+             dev->vendor_id == 0x0627u && dev->product_id == 0x0001u) {
+        kind = HID_TABLET;
+    } else {
+        return false;
+    }
 
     const struct usb_ep_info *intr_ep = NULL;
     for (uint8_t i = 0; i < iface->ep_count; i++) {
@@ -238,7 +254,7 @@ bool usb_hid_attach(struct usb_device *dev, const struct usb_iface_info *iface) 
     }
 
     uint16_t mps = (uint16_t)(intr_ep->max_pkt & 0x7FFu);
-    if (mps == 0) mps = (kind == HID_KBD) ? 8u : 4u;
+    if (mps == 0) mps = (kind == HID_KBD || kind == HID_TABLET) ? 8u : 4u;
     if (mps > 64u) mps = 64u;
 
     if (!xhci_configure_endpoint(dev->hc, dev->slot_id, intr_ep->dci,
@@ -268,9 +284,11 @@ bool usb_hid_attach(struct usb_device *dev, const struct usb_iface_info *iface) 
                                 hid_intr_callback, h, buf_phys, mps);
     (void)xhci_queue_intr_in(dev->hc, dev->slot_id, intr_ep->dci);
 
+    const char *kind_str = (kind == HID_KBD) ? "Keyboard"
+                         : (kind == HID_TABLET) ? "Tablet"
+                         : "Mouse";
     kprintf("[OK] USB HID %s attached (slot=%u, iface=%u, ep=0x%02x, mps=%u)\n",
-            (kind == HID_KBD) ? "Keyboard" : "Mouse",
-            dev->slot_id, iface->number, intr_ep->addr, mps);
+            kind_str, dev->slot_id, iface->number, intr_ep->addr, mps);
     return true;
 }
 
@@ -315,7 +333,7 @@ void usb_hid_counts(uint32_t *kbd_cnt, uint32_t *mouse_cnt) {
     for (int i = 0; i < USB_MAX_HID; i++) {
         if (!g_hids[i].used) continue;
         if (g_hids[i].kind == HID_KBD) k++;
-        else if (g_hids[i].kind == HID_MOUSE) m++;
+        else if (g_hids[i].kind == HID_MOUSE || g_hids[i].kind == HID_TABLET) m++;
     }
     if (kbd_cnt) *kbd_cnt = k;
     if (mouse_cnt) *mouse_cnt = m;

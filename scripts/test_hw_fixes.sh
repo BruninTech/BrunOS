@@ -172,6 +172,17 @@ int main(void) {
     assert(mouse_x() == sx + 22 && mouse_y() == sy + 5);
     assert(mouse_buttons() == 2);
 
+    /* 9b. USB absolute tablet injection (0..32767 -> screen coords, duplicate suppression, clamping) */
+    mouse_inject_absolute(0, 0, 0);
+    assert(mouse_x() == 0 && mouse_y() == 0 && mouse_buttons() == 0);
+    mouse_inject_absolute(0, 0, 0); /* duplicate no-op */
+    mouse_inject_absolute(32767, 32767, 1);
+    assert(mouse_x() == 1023 && mouse_y() == 767 && mouse_buttons() == 1);
+    mouse_inject_absolute(16384, 16384, 0);
+    assert(mouse_x() == 512 && mouse_y() == 384 && mouse_buttons() == 0);
+    mouse_inject_absolute(40000, 40000, 2);
+    assert(mouse_x() == 1023 && mouse_y() == 767 && mouse_buttons() == 2);
+
     /* 10. Touchpad info preserved across diag reset */
     uint8_t tp_info[3] = { 0x07, 0x47, 0x05 };
     mouse_set_touchpad_info(INPUT_TP_SYNAPTICS, tp_info, "Synaptics (07.47.05)");
@@ -182,7 +193,7 @@ int main(void) {
     assert(d.quarantine_drops == 4); /* 1 during spam + 3 after gap timeout */
     assert(d.bat_reset_count == 1);
     assert(d.total_packets == 2);    /* PS/2 ONLY */
-    assert(d.usb_packets == 2);      /* USB ONLY */
+    assert(d.usb_packets == 6);      /* 2 relative + 4 non-duplicate absolute USB packets */
     assert(d.total_bytes >= d.total_packets * d.pkt_size);
     assert(d.touchpad_type == INPUT_TP_SYNAPTICS);
     assert(strcmp(d.touchpad_name, "Synaptics (07.47.05)") == 0);

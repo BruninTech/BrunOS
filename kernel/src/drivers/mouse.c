@@ -319,6 +319,9 @@ void mouse_handle_byte(uint8_t byte) {
 
 /* Inject relative motion from USB HID mouse (+Y is already down in screen coords). */
 void mouse_inject_relative(int32_t dx, int32_t dy, uint8_t buttons) {
+    uint64_t rflags;
+    __asm__ volatile("pushfq; pop %0; cli" : "=r"(rflags) : : "memory");
+
     uint64_t now = pit_uptime_ms();
     uint8_t b[3] = {
         (uint8_t)(buttons & 0x07u),
@@ -328,6 +331,51 @@ void mouse_inject_relative(int32_t dx, int32_t dy, uint8_t buttons) {
     g_usb_packets++;
     record_raw_pkt(now, 3, b, 1, INPUT_PKT_ERR_USB, (int16_t)dx, (int16_t)dy);
     push_event(dx, dy, (uint8_t)(buttons & 0x07u));
+
+    if (rflags & (1ULL << 9)) {
+        __asm__ volatile("sti" : : : "memory");
+    }
+}
+
+/* Inject absolute position from USB HID tablet (0..32767 mapped to screen coords). */
+void mouse_inject_absolute(uint16_t abs_x, uint16_t abs_y, uint8_t buttons) {
+    if (abs_x > 32767u) abs_x = 32767u;
+    if (abs_y > 32767u) abs_y = 32767u;
+
+    uint64_t rflags;
+    __asm__ volatile("pushfq; pop %0; cli" : "=r"(rflags) : : "memory");
+
+    int32_t nx = (g_max_w > 1)
+        ? (int32_t)(((uint64_t)abs_x * (uint64_t)(g_max_w - 1) + 16383ULL) / 32767ULL)
+        : 0;
+    int32_t ny = (g_max_h > 1)
+        ? (int32_t)(((uint64_t)abs_y * (uint64_t)(g_max_h - 1) + 16383ULL) / 32767ULL)
+        : 0;
+    uint8_t new_btns = (uint8_t)(buttons & 0x07u);
+    int32_t dx = nx - g_x;
+    int32_t dy = ny - g_y;
+
+    if (dx == 0 && dy == 0 && new_btns == g_buttons) {
+        if (rflags & (1ULL << 9)) {
+            __asm__ volatile("sti" : : : "memory");
+        }
+        return;
+    }
+
+    uint64_t now = pit_uptime_ms();
+    uint8_t b[4] = {
+        new_btns,
+        (uint8_t)(abs_x & 0xFFu),
+        (uint8_t)((abs_x >> 8) & 0xFFu),
+        (uint8_t)((abs_y >> 8) & 0xFFu)
+    };
+    g_usb_packets++;
+    record_raw_pkt(now, 4, b, 1, INPUT_PKT_ERR_USB, (int16_t)dx, (int16_t)dy);
+    push_event(dx, dy, new_btns);
+
+    if (rflags & (1ULL << 9)) {
+        __asm__ volatile("sti" : : : "memory");
+    }
 }
 
 bool mouse_pop_event(struct mouse_event *out) {

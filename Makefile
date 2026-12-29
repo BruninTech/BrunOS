@@ -278,6 +278,7 @@ $(TEST_ISO): $(ISO)
 	$(LIMINE_TOOL) bios-install $(TEST_ISO)
 
 QEMU_ACCEL ?= $(shell if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then echo "-accel kvm -cpu host"; else echo "-accel tcg"; fi)
+QEMU_INPUT ?= -device qemu-xhci,id=xhci -device usb-tablet,bus=xhci.0
 QEMU_AUDIO ?= $(shell ./scripts/qemu_audio_flags.sh)
 
 add-music: export BRUNOS_SONGS_ENV = $(value SONGS)
@@ -293,13 +294,13 @@ run: $(ISO)
 	./scripts/ensure_disk.sh $(DISK_IMG)
 	qemu-system-x86_64 $(QEMU_ACCEL) -m 512M -cdrom $(ISO) \
 		-drive file=$(DISK_IMG),format=raw,if=ide,index=0,media=disk \
-		$(QEMU_AUDIO) -boot d -serial stdio -no-reboot
+		$(QEMU_INPUT) $(QEMU_AUDIO) -boot d -serial stdio -no-reboot
 
 debug: $(ISO)
 	./scripts/ensure_disk.sh $(DISK_IMG)
 	qemu-system-x86_64 -m 512M -cdrom $(ISO) \
 		-drive file=$(DISK_IMG),format=raw,if=ide,index=0,media=disk \
-		$(QEMU_AUDIO) -boot d -serial stdio -d int,cpu_reset -no-reboot -no-shutdown -s -S
+		$(QEMU_INPUT) $(QEMU_AUDIO) -boot d -serial stdio -d int,cpu_reset -no-reboot -no-shutdown -s -S
 
 usb: $(KERNEL_ELF) $(INITRD_TAR) boot/limine-usb.conf $(LIMINE_TOOL)
 	@if [ -n "$(DEVICE)" ]; then \
@@ -331,6 +332,7 @@ test: $(ISO) $(SHELL_ISO) $(TEST_ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_usb_stack.sh $(ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_shortcuts.sh $(ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_more_apps.sh $(ISO)
+	QEMU_ACCEL="$(QEMU_ACCEL)" QEMU_INPUT="$(QEMU_INPUT)" ./scripts/test_run_mouse.sh $(ISO)
 
 clean:
 	rm -rf build serial.log /tmp/brunos-mon.sock

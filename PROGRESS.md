@@ -189,6 +189,18 @@
     - Verified safe mode (`nodisk noaudio`), `-m 6G -smp 4` + AC97 (`6124 MiB usable, 3072 MiB >4 GiB`), resolutions `800x600x32`, `1280x720x32`, `1920x1080x32`, and raw IDE HDD + QEMU USB storage booting of `build/brunos64-usb.img`.
     - Screenshots visually inspected: `usb_ram_only.png`, `usb_hwinfo_full.png`, `usb_hwinfo_gui.png`, `usb_res_800x600.png`, `usb_res_1920x1080.png`.
 
+- **QEMU `make run` Mouse Fix: USB HID Tablet Support (Verified)**
+  - **Root Cause**: BrunOS's PS/2 driver, IRQ12, and compositor were healthy under `make run`'s device config. On Fedora 45 KDE Plasma Wayland with dual monitors (`HDMI-A-2` at `x=0` and primary `DP-2` at `x=1920`), QEMU 11.1.4's GTK3 backend (`ui-gtk.so` `gd_event` / `gd_motion_event`) checks window-local `motion->x_root <= geometry.x` against primary monitor `geometry.x = 1920` when relative-grabbed (`qemu_input_is_absolute() == false`), so it calls no-op `gdk_device_warp()`, resets `last_set = 0`, and never calls `qemu_input_queue_rel()`.
+  - **Fix**:
+    - Added IRQ-safe `mouse_inject_absolute()` (clamped `0..32767` → screen coords, duplicate no-op suppression, counted strictly in USB diagnostics counters) and wrapped `mouse_inject_relative()` in the same `pushfq; pop; cli` / `sti` guard in `kernel/src/drivers/mouse.c` & `kernel/include/drivers/mouse.h`.
+    - Added narrow `QEMU USB Tablet` (`0627:0001`, `sub=0x00, proto=0x00`) handling (`HID_TABLET`) to `kernel/src/drivers/usb/hid.c`, counted with USB mice in diagnostics (`USB:K0/M1`).
+    - Added `QEMU_INPUT ?= -device qemu-xhci,id=xhci -device usb-tablet,bus=xhci.0` to `Makefile` `run` and `debug` targets so QEMU switches to `qemu_input_is_absolute() == true` seamlessly on Wayland, X11, and multi-monitor hosts.
+  - **Verification**:
+    - Extended PS/2 + USB host unit test in `scripts/test_hw_fixes.sh` for `mouse_inject_absolute()`.
+    - Added `scripts/test_run_mouse.sh` (exact `make run` device config with scratch `BRUNOS64` disk, verifying `info mice` active `* QEMU HID Tablet (absolute)`, Start Menu left-click, Calculator double-click, right-click context menu → Input Diagnostics, and exact zero leaks).
+    - Full **16/16 `make test` suites** passed with exit code 0 and exact zero memory/handle/window leaks (`wins=0 pmm=124522/124522 heap_used=8736/8736 heap_free=251808/251808 open_files=0` in `test_run_mouse.sh`, plus `test_hw_fixes.sh`, `test_usb_stack.sh`, `test_shortcuts.sh`, `test_more_apps.sh`). Screenshots `run_mouse_start.png` and `run_mouse_inputdiag.png` visually inspected.
+    - `brunos64-disk.img` untouched.
+
 ## Broken / Notes
 - `DOOM.WAD`, `wall.png`, `brunos64-disk.img` (`*.img`), and music files (`*.mp3`, `*.wav`, etc.) are excluded from git via `.gitignore` (full git history audited clean).
 - DOOM background music (MIDI/OPL) is intentionally skipped for now; sound effects are enabled.
