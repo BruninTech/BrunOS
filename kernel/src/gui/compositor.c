@@ -44,9 +44,9 @@
 #define START_MENU_W      (START_MENU_COL_W * 2 + 4)
 #define START_MENU_ROWS   8
 #define START_MENU_ITEM_H 36
-#define START_MENU_ITEMS  10
+#define START_MENU_ITEMS  11
 #define START_MENU_H      (START_MENU_ROWS * START_MENU_ITEM_H + 12)
-#define DESKTOP_ICON_CNT  6
+#define DESKTOP_ICON_CNT  7
 #define DESKTOP_ICON_X    20
 #define DESKTOP_ICON_Y0   24
 #define DESKTOP_ICON_W    72
@@ -217,6 +217,7 @@ static const char *const g_menu_labels[START_MENU_ITEMS] = {
     "Music Player",
     "Switch to brunsh",
     "Reboot",
+    "Calculator",
     "Wallpaper",
     "Shortcuts"
 };
@@ -227,7 +228,8 @@ static const char *const g_icon_labels[DESKTOP_ICON_CNT] = {
     "Editor",
     "About",
     "DOOM",
-    "Music"
+    "Music",
+    "Calc"
 };
 
 static const char *const g_app_paths[DESKTOP_ICON_CNT] = {
@@ -236,7 +238,8 @@ static const char *const g_app_paths[DESKTOP_ICON_CNT] = {
     "/initrd/bin/editor.elf",
     "/initrd/bin/about.elf",
     "/initrd/bin/doom_launcher.elf",
-    "/initrd/bin/music.elf"
+    "/initrd/bin/music.elf",
+    "/initrd/bin/calc.elf"
 };
 
 static inline uint64_t align_up_page(uint64_t v) {
@@ -600,7 +603,7 @@ static void bb_draw_desktop_icon(int idx, struct g_rect clip) {
         bb_fill_rect((struct g_rect){ ix + 21, iy + 9,  6,  4  }, 0x00111827u, clip);
         bb_fill_rect((struct g_rect){ ix + 11, iy + 19, 14, 9  }, 0x00111827u, clip);
         bb_fill_rect((struct g_rect){ ix + 14, iy + 22, 8,  4  }, 0x00F59E0Bu, clip);
-    } else {
+    } else if (idx == 5) {
         /* Music Player icon: teal badge with crisp white beamed eighth notes */
         bb_fill_rect((struct g_rect){ ix + 1,  iy,      34, 34 }, 0x000F766Eu, clip);
         bb_fill_rect((struct g_rect){ ix + 3,  iy + 2,  30, 30 }, 0x0014B8A6u, clip);
@@ -609,6 +612,16 @@ static void bb_draw_desktop_icon(int idx, struct g_rect clip) {
         bb_fill_rect((struct g_rect){ ix + 24, iy + 10, 3,  14 }, COL_WHITE, clip);
         bb_fill_rect((struct g_rect){ ix + 8,  iy + 22, 8,  6  }, COL_WHITE, clip);
         bb_fill_rect((struct g_rect){ ix + 19, iy + 20, 8,  6  }, COL_WHITE, clip);
+    } else if (idx == 6) {
+        /* Calculator icon: slate body with blue display and 3x2 keypad dots */
+        bb_fill_rect((struct g_rect){ ix + 3,  iy,      30, 34 }, 0x00334155u, clip);
+        bb_fill_rect((struct g_rect){ ix + 6,  iy + 4,  24, 9  }, 0x0038BDF8u, clip);
+        for (int r = 0; r < 2; r++) {
+            for (int c = 0; c < 3; c++) {
+                bb_fill_rect((struct g_rect){ ix + 7 + c * 8, iy + 17 + r * 7, 6, 5 },
+                             (c == 2 && r == 1) ? 0x000078D7u : COL_WHITE, clip);
+            }
+        }
     }
 
     const char *lbl = g_icon_labels[idx];
@@ -1639,7 +1652,7 @@ static void handle_mouse_click_locked(int32_t mx, int32_t my, uint8_t btns,
                 g_selected_icon = i;
                 damage_rect_locked(ir);
                 if (old_sel == i || (g_last_icon_click == i && (now - g_last_icon_ms) < 500ULL)) {
-                    *out_menu_action = i;
+                    *out_menu_action = (i < 6) ? i : (i + 2);
                     g_last_icon_click = -1;
                 } else {
                     g_last_icon_click = i;
@@ -1703,7 +1716,7 @@ static void execute_menu_action(int action) {
     } else if (action == 104) {
         static const char *const sargv[3] = { "about", "--shortcuts", NULL };
         (void)process_spawn_path("/initrd/bin/about.elf", 2, sargv);
-    } else if (action >= 0 && action < DESKTOP_ICON_CNT) {
+    } else if (action >= 0 && action < 6) {
         (void)process_spawn_path(g_app_paths[action], 0, NULL);
     } else if (action == 6) {
         g_wants_shell = true;
@@ -1721,8 +1734,10 @@ static void execute_menu_action(int action) {
         io_wait();
         for (;;) __asm__ volatile("cli; hlt");
     } else if (action == 8) {
-        (void)process_spawn_path("/initrd/bin/wallpaper.elf", 0, NULL);
+        (void)process_spawn_path("/initrd/bin/calc.elf", 0, NULL);
     } else if (action == 9) {
+        (void)process_spawn_path("/initrd/bin/wallpaper.elf", 0, NULL);
+    } else if (action == 10) {
         static const char *const sargv[3] = { "about", "--shortcuts", NULL };
         (void)process_spawn_path("/initrd/bin/about.elf", 2, sargv);
     }
