@@ -893,7 +893,7 @@ static void render_theme_tab(void) {
     gfx_draw_text(&g_win, 92, 300, hex_buf, COL_TEXT, COL_PANEL);
     snprintf(hex_buf, sizeof(hex_buf), "#%06X", (unsigned)(cur & 0xFFFFFFu));
     gfx_draw_text(&g_win, 92, 322, hex_buf, COL_MUTED, COL_PANEL);
-    gfx_draw_text(&g_win, 166, 322,
+    gfx_draw_text(&g_win, 92, 340,
                   (g_draft.id == THEME_ID_CUSTOM) ? "(Custom)" : "(edits->Custom)",
                   COL_MUTED, COL_PANEL);
 

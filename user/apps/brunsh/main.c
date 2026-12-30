@@ -837,12 +837,14 @@ static void expand_aliases(const char *src, char *dst, size_t cap) {
     dst[cap - 1] = '\0';
 }
 
-static int parse_command(char *line, char *argv[MAX_ARGS + 1],
+static int parse_command(const char *line, char *buf, size_t buf_cap,
+                         char *argv[MAX_ARGS + 1],
                          char **redir_path, bool *redir_append) {
     *redir_path = NULL;
     *redir_append = false;
     int argc = 0;
-    char *p = line;
+    const char *p = line;
+    size_t pos = 0;
 
     while (*p != '\0') {
         while (*p == ' ' || *p == '\t') p++;
@@ -853,34 +855,50 @@ static int parse_command(char *line, char *argv[MAX_ARGS + 1],
             p += (*redir_append) ? 2 : 1;
             while (*p == ' ' || *p == '\t') p++;
             if (*p == '\0') break;
+            if (pos >= buf_cap) break;
+            *redir_path = buf + pos;
             char quote = 0;
-            if (*p == '\'' || *p == '"') quote = *p++;
-            *redir_path = p;
-            char *dst = p;
-            while (*p != '\0' && (quote ? (*p != quote) : (*p != ' ' && *p != '\t'))) {
-                *dst++ = *p++;
+            while (*p != '\0' && (quote != 0 || (*p != ' ' && *p != '\t' && *p != '>'))) {
+                if (quote == 0 && (*p == '\'' || *p == '"')) {
+                    quote = *p++;
+                    continue;
+                }
+                if (quote != 0 && *p == quote) {
+                    quote = 0;
+                    p++;
+                    continue;
+                }
+                if (pos + 1 < buf_cap) {
+                    buf[pos++] = *p;
+                }
+                p++;
             }
-            if (*p != '\0') p++;
-            *dst = '\0';
+            if (pos < buf_cap) buf[pos++] = '\0';
+            else buf[buf_cap - 1] = '\0';
             continue;
         }
 
         if (argc >= MAX_ARGS) break;
+        if (pos >= buf_cap) break;
+        argv[argc++] = buf + pos;
         char quote = 0;
-        if (*p == '\'' || *p == '"') quote = *p++;
-        argv[argc++] = p;
-        char *dst = p;
-        while (*p != '\0' && (quote ? (*p != quote) : (*p != ' ' && *p != '\t'))) {
-            if (!quote && *p == '>') break;
-            *dst++ = *p++;
+        while (*p != '\0' && (quote != 0 || (*p != ' ' && *p != '\t' && *p != '>'))) {
+            if (quote == 0 && (*p == '\'' || *p == '"')) {
+                quote = *p++;
+                continue;
+            }
+            if (quote != 0 && *p == quote) {
+                quote = 0;
+                p++;
+                continue;
+            }
+            if (pos + 1 < buf_cap) {
+                buf[pos++] = *p;
+            }
+            p++;
         }
-        bool hit_redir = (!quote && *p == '>');
-        if (!hit_redir && *p != '\0') p++;
-        *dst = '\0';
-        if (hit_redir) {
-            /* Do not lose '>' token when attached directly after a word. */
-            *p = '>';
-        }
+        if (pos < buf_cap) buf[pos++] = '\0';
+        else buf[buf_cap - 1] = '\0';
     }
 
     argv[argc] = NULL;
@@ -1398,10 +1416,11 @@ static void execute_line(char *raw_line) {
     expand_aliases(trim, aliased, sizeof(aliased));
     expand_env_vars(aliased, expanded, sizeof(expanded));
 
+    char parsed[LINE_MAX * 2 + MAX_ARGS];
     char *argv[MAX_ARGS + 1];
     char *redir_path = NULL;
     bool redir_append = false;
-    int argc = parse_command(expanded, argv, &redir_path, &redir_append);
+    int argc = parse_command(expanded, parsed, sizeof(parsed), argv, &redir_path, &redir_append);
     if (argc == 0) return;
 
     int out_fd = 1;
