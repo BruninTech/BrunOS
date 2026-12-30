@@ -236,7 +236,7 @@ static const char *const g_icon_labels[DESKTOP_ICON_CNT] = {
     "Music",
     "Calc",
     "Paint",
-    "Tasks",
+    "TaskMgr",
     "Images",
     "Mines",
     "Snake"
@@ -702,7 +702,8 @@ static void bb_draw_desktop(struct g_rect clip) {
         int32_t bx = g_sw - 140;
         int32_t by = g_sh - TASKBAR_H - 44;
         bb_draw_logo(bx, by, 4, clip);
-        bb_draw_text(bx + 42, by + 3, "BrunOS", COL_DESKTOP_ACC, clip);
+        bb_draw_text(bx + 43, by + 4, "BrunOS", 0x00000000u, clip);
+        bb_draw_text(bx + 42, by + 3, "BrunOS", 0x00E2E8F0u, clip);
     }
     for (int i = 0; i < DESKTOP_ICON_CNT; i++) {
         bb_draw_desktop_icon(i, clip);

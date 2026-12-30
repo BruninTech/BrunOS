@@ -1098,27 +1098,35 @@ static int save_bmp_file(const char *path) {
     put_le32(hdr + 38, 2835u);
     put_le32(hdr + 42, 2835u);
 
-    if (write_all(fd, hdr, sizeof(hdr)) != (int64_t)sizeof(hdr)) {
-        (void)close(fd);
-        set_status("Error: failed writing BMP header", ERR_COL);
-        return -1;
+    size_t chunk_cap = 65536u;
+    uint8_t *chunk = (uint8_t *)malloc(chunk_cap);
+    if (chunk == NULL) {
+        chunk_cap = 4096u;
+        chunk = (uint8_t *)malloc(chunk_cap);
     }
-
-    uint8_t *row_buf = (uint8_t *)malloc(row_stride);
-    if (row_buf == NULL) {
+    if (chunk == NULL) {
         (void)close(fd);
         set_status("Error: out of memory saving BMP", ERR_COL);
         return -1;
     }
-    if (row_stride > CANVAS_W * 3u) {
-        memset(row_buf + CANVAS_W * 3u, 0, row_stride - CANVAS_W * 3u);
-    }
+
+    size_t chunk_used = 0u;
+    memcpy(chunk, hdr, sizeof(hdr));
+    chunk_used = sizeof(hdr);
 
     int rc = 0;
-    /* Bottom-up BGR rows */
+    uint32_t pad_bytes = row_stride - CANVAS_W * 3u;
+    /* Bottom-up BGR rows packed into 64 KiB sector-aligned chunks */
     for (int y = CANVAS_H - 1; y >= 0; y--) {
+        if (chunk_used + row_stride > chunk_cap) {
+            if (write_all(fd, chunk, chunk_used) != (int64_t)chunk_used) {
+                rc = -1;
+                break;
+            }
+            chunk_used = 0u;
+        }
         const uint32_t *src = g_canvas + (size_t)y * CANVAS_W;
-        uint8_t *dst = row_buf;
+        uint8_t *dst = chunk + chunk_used;
         for (int x = 0; x < CANVAS_W; x++) {
             uint32_t px = src[x];
             dst[0] = (uint8_t)(px & 0xFFu);         /* B */
@@ -1126,13 +1134,18 @@ static int save_bmp_file(const char *path) {
             dst[2] = (uint8_t)((px >> 16) & 0xFFu); /* R */
             dst += 3;
         }
-        if (write_all(fd, row_buf, row_stride) != (int64_t)row_stride) {
+        for (uint32_t p = 0; p < pad_bytes; p++) {
+            dst[p] = 0u;
+        }
+        chunk_used += row_stride;
+    }
+    if (rc == 0 && chunk_used > 0u) {
+        if (write_all(fd, chunk, chunk_used) != (int64_t)chunk_used) {
             rc = -1;
-            break;
         }
     }
 
-    free(row_buf);
+    free(chunk);
     (void)close(fd);
 
     if (rc != 0) {
