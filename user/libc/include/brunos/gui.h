@@ -6,7 +6,8 @@
 
 #define GUI_TITLE_MAX 48u
 
-#define WIN_FLAG_NONE 0u
+#define WIN_FLAG_NONE            0u
+#define WIN_FLAG_SINGLE_INSTANCE (1u << 0)
 
 #define WIN_EV_NONE       0u
 #define WIN_EV_KEY_DOWN   1u
@@ -62,6 +63,8 @@ struct win_event {
 
 int64_t win_create(int32_t x, int32_t y, uint32_t w, uint32_t h,
                    const char *title, struct win_info *out);
+int64_t win_create_flags(int32_t x, int32_t y, uint32_t w, uint32_t h,
+                         uint32_t flags, const char *title, struct win_info *out);
 int64_t win_destroy(uint32_t win_id);
 int64_t win_present(uint32_t win_id, const struct win_rect *damage);
 int64_t win_poll_event(uint32_t win_id, struct win_event *out);

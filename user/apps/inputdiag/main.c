@@ -1,5 +1,6 @@
 #include <brunos/gui.h>
 #include <brunos/input_diag.h>
+#include <brunos/syscall.h>
 #include <brunos/theme.h>
 #include <stdio.h>
 #include <string.h>
@@ -135,7 +136,12 @@ static void draw_diag(const struct win_info *win) {
 int main(void) {
     (void)theme_get(&g_theme);
     struct win_info win;
-    if (win_create(160, 120, WIN_W, WIN_H, "Input Diagnostics", &win) < 0) {
+    int64_t wc = win_create_flags(160, 120, WIN_W, WIN_H, WIN_FLAG_SINGLE_INSTANCE,
+                                  "Input Diagnostics", &win);
+    if (wc == -BRUNOS_EEXIST) {
+        return 0;
+    }
+    if (wc < 0) {
         return 1;
     }
 

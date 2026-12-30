@@ -5,7 +5,8 @@
 
 #define GUI_TITLE_MAX 48u
 
-#define WIN_FLAG_NONE 0u
+#define WIN_FLAG_NONE            0u
+#define WIN_FLAG_SINGLE_INSTANCE (1u << 0)
 
 #define WIN_EV_NONE       0u
 #define WIN_EV_KEY_DOWN   1u

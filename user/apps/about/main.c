@@ -1,5 +1,6 @@
 #include <brunos/fs.h>
 #include <brunos/gui.h>
+#include <brunos/syscall.h>
 #include <brunos/sysinfo.h>
 #include <brunos/theme.h>
 #include <stddef.h>
@@ -121,7 +122,12 @@ int main(int argc, char **argv) {
     }
     (void)theme_get(&g_theme);
     struct win_info win;
-    if (win_create(290, 170, 420, 280, "About BrunOS", &win) < 0) {
+    int64_t wc = win_create_flags(290, 170, 420, 280, WIN_FLAG_SINGLE_INSTANCE,
+                                  "About BrunOS", &win);
+    if (wc == -BRUNOS_EEXIST) {
+        return 0;
+    }
+    if (wc < 0) {
         return 1;
     }
 

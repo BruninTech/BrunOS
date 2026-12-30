@@ -1,6 +1,7 @@
 #include <brunos/fs.h>
 #include <brunos/gui.h>
 #include <brunos/input.h>
+#include <brunos/syscall.h>
 #include <brunos/theme.h>
 #include <brunos/time.h>
 #include <stdbool.h>
@@ -69,7 +70,7 @@ static void render(void) {
     gfx_fill_rect(&g_win, 0, 0, WIN_W, WIN_H, COL_BG);
     gfx_fill_rect(&g_win, 0, 0, WIN_W, 52, COL_HEADER);
     gfx_fill_rect(&g_win, 0, 50, WIN_W, 2, COL_ACCENT);
-    gfx_draw_text(&g_win, 18, 10, "Time & Date Settings", g_theme.title_text, COL_HEADER);
+    gfx_draw_text(&g_win, 18, 10, "Date & Time Settings", g_theme.title_text, COL_HEADER);
     gfx_draw_text(&g_win, 18, 30, "Timezone & Hardware Clock (UTC / Local)",
                   theme_blend(COL_HEADER, g_theme.title_text, 85u), COL_HEADER);
 
@@ -172,7 +173,12 @@ int main(void) {
     struct vfs_stat st;
     g_has_disk = (stat("/disk", &st) == 0);
 
-    if (win_create(290, 180, WIN_W, WIN_H, "Time & Date Settings", &g_win) < 0) {
+    int64_t wc = win_create_flags(290, 180, WIN_W, WIN_H, WIN_FLAG_SINGLE_INSTANCE,
+                                  "Date & Time Settings", &g_win);
+    if (wc == -BRUNOS_EEXIST) {
+        return 0;
+    }
+    if (wc < 0) {
         return 1;
     }
 

@@ -31,9 +31,9 @@
 #define BACKBUF_BASE_VA   KGUI_REGION_BASE
 #define WINBUF_KBASE_VA   (KGUI_REGION_BASE + 64ULL * 1024ULL * 1024ULL)
 #define WALLBUF_KBASE_VA  (KGUI_REGION_BASE + 256ULL * 1024ULL * 1024ULL)
-#define CTX_MENU_W        204
+#define CTX_MENU_W        190
 #define CTX_MENU_ITEM_H   30
-#define CTX_MENU_ITEMS    4
+#define CTX_MENU_ITEMS    2
 #define CTX_MENU_H        (CTX_MENU_ITEMS * CTX_MENU_ITEM_H + 4)
 
 #define TASKBAR_H         38
@@ -127,6 +127,7 @@ struct gui_window {
     int32_t x, y;          /* outer frame top-left */
     uint32_t w, h;         /* client area width/height */
     bool minimized;
+    bool single_instance;
     bool close_requested;
     uint64_t close_req_ms;
     uint64_t last_poll_ms;
@@ -433,8 +434,27 @@ static const char *const g_menu_labels[START_MENU_ITEMS] = {
     "Image Viewer",
     "Minesweeper",
     "Snake",
-    "Wallpaper",
-    "Shortcuts"
+    "Theme Settings",
+    "Control Panel"
+};
+
+static const uint32_t g_menu_swatches[START_MENU_ITEMS] = {
+    0x004ADE80u, /* 0  Terminal */
+    0x00F59E0Bu, /* 1  File Manager */
+    0x0060A5FAu, /* 2  Text Editor */
+    0x000078D7u, /* 3  About BrunOS */
+    0x00DC2626u, /* 4  DOOM */
+    0x0014B8A6u, /* 5  Music Player */
+    0x006366F1u, /* 6  Switch to brunsh */
+    0x00E81123u, /* 7  Reboot */
+    0x0064748Bu, /* 8  Calculator */
+    0x00A855F7u, /* 9  Paint */
+    0x0022C55Eu, /* 10 Task Manager */
+    0x000284C7u, /* 11 Image Viewer */
+    0x00F97316u, /* 12 Minesweeper */
+    0x0016A34Au, /* 13 Snake */
+    0x00EC4899u, /* 14 Theme Settings */
+    0x0038BDF8u  /* 15 Control Panel */
 };
 
 static const char *const g_icon_labels[DESKTOP_ICON_CNT] = {
@@ -749,10 +769,8 @@ static struct g_rect ctx_menu_rect(void) {
 static void bb_draw_ctx_menu(struct g_rect clip) {
     if (!g_ctx_open) return;
     static const char *const ctx_labels[CTX_MENU_ITEMS] = {
-        "Wallpaper settings",
-        "Time & Date settings",
-        "Hardware Info",
-        "Input Diagnostics"
+        "Theme Settings",
+        "Control Panel"
     };
     struct g_rect mr = ctx_menu_rect();
     struct g_rect mv;
@@ -1133,12 +1151,7 @@ static void bb_draw_start_menu(struct g_rect clip) {
             bb_fill_rect(ir, g_theme.menu_hover, clip);
             fg = theme_contrast_k(g_theme.menu_hover);
         }
-        uint32_t dot_col = (i == 7) ? COL_CLOSE_BG :
-                           ((i == 6) ? 0x000D9488u :
-                           ((i == 5) ? 0x0014B8A6u :
-                           ((i == 4) ? 0x00DC2626u :
-                           ((i == 1) ? 0x00F59E0Bu :
-                           ((i >= 8) ? 0x0038BDF8u : COL_TITLE_ACTIVE)))));
+        uint32_t dot_col = g_menu_swatches[i];
         bb_fill_rect((struct g_rect){ ir.x + 12, ir.y + 11, 10, 10 }, dot_col, clip);
         bb_draw_text(ir.x + 32, ir.y + 9, g_menu_labels[i], fg, clip);
     }
@@ -1662,6 +1675,21 @@ int64_t gui_win_create(uint64_t owner_tid, struct vmm_space *owner_space,
     size_t page_count = (size_t)(align_up_page(buf_bytes) / PAGE_SIZE);
 
     uint64_t irq = spin_lock_irqsave(&g_gui_lock);
+    if (req->flags & WIN_FLAG_SINGLE_INSTANCE) {
+        for (uint32_t i = 0; i < GUI_MAX_WINDOWS; i++) {
+            if (g_wins[i].used && strncmp(g_wins[i].title, req->title, GUI_TITLE_MAX) == 0) {
+                uint32_t ex_id = g_wins[i].id;
+                char ex_title[GUI_TITLE_MAX];
+                strncpy(ex_title, g_wins[i].title, GUI_TITLE_MAX - 1);
+                ex_title[GUI_TITLE_MAX - 1] = '\0';
+                raise_win_locked(&g_wins[i]);
+                spin_unlock_irqrestore(&g_gui_lock, irq);
+                kprintf("[GUI] Focused existing single-instance window id=%u '%s'\n",
+                        ex_id, ex_title);
+                return -BRUNOS_EEXIST;
+            }
+        }
+    }
     int slot = -1;
     for (int i = 0; i < (int)GUI_MAX_WINDOWS; i++) {
         if (!g_wins[i].used) {
@@ -1727,6 +1755,7 @@ int64_t gui_win_create(uint64_t owner_tid, struct vmm_space *owner_space,
     w->ubuf = ubase;
     w->phys_pages = phys_pages;
     w->page_count = page_count;
+    w->single_instance = (req->flags & WIN_FLAG_SINGLE_INSTANCE) != 0;
     w->last_poll_ms = pit_uptime_ms();
     strncpy(w->title, req->title, GUI_TITLE_MAX - 1);
     w->title[GUI_TITLE_MAX - 1] = '\0';
@@ -1951,13 +1980,9 @@ static void handle_mouse_click_locked(int32_t mx, int32_t my, uint8_t btns,
         if (point_in_rect(mx, my, cr)) {
             int item = (my - (cr.y + 2)) / CTX_MENU_ITEM_H;
             if (item == 0) {
-                *out_menu_action = 100; /* open Wallpaper Settings */
+                *out_menu_action = 100; /* open Theme Settings */
             } else if (item == 1) {
-                *out_menu_action = 101; /* open Time & Date Settings */
-            } else if (item == 2) {
-                *out_menu_action = 102; /* open Hardware Info */
-            } else if (item == 3) {
-                *out_menu_action = 103; /* open Input Diagnostics */
+                *out_menu_action = 105; /* open Control Panel */
             }
             return;
         }
@@ -2100,18 +2125,51 @@ static void handle_mouse_click_locked(int32_t mx, int32_t my, uint8_t btns,
     }
 }
 
+static bool focus_existing_by_title(const char *title) {
+    uint64_t irq = spin_lock_irqsave(&g_gui_lock);
+    for (uint32_t i = 0; i < GUI_MAX_WINDOWS; i++) {
+        if (g_wins[i].used && strncmp(g_wins[i].title, title, GUI_TITLE_MAX) == 0) {
+            uint32_t ex_id = g_wins[i].id;
+            raise_win_locked(&g_wins[i]);
+            spin_unlock_irqrestore(&g_gui_lock, irq);
+            kprintf("[GUI] Focused existing single-instance window id=%u '%s'\n", ex_id, title);
+            return true;
+        }
+    }
+    spin_unlock_irqrestore(&g_gui_lock, irq);
+    return false;
+}
+
 static void execute_menu_action(int action) {
-    if (action == 100) {
-        (void)process_spawn_path("/initrd/bin/wallpaper.elf", 0, NULL);
+    if (action == 100 || action == 14) {
+        if (!focus_existing_by_title("Theme Settings")) {
+            (void)process_spawn_path("/initrd/bin/wallpaper.elf", 0, NULL);
+        }
     } else if (action == 101) {
-        (void)process_spawn_path("/initrd/bin/timeset.elf", 0, NULL);
+        if (!focus_existing_by_title("Date & Time Settings")) {
+            (void)process_spawn_path("/initrd/bin/timeset.elf", 0, NULL);
+        }
     } else if (action == 102) {
-        (void)process_spawn_path("/initrd/bin/hwinfo.elf", 0, NULL);
+        if (!focus_existing_by_title("Hardware Info")) {
+            (void)process_spawn_path("/initrd/bin/hwinfo.elf", 0, NULL);
+        }
     } else if (action == 103) {
-        (void)process_spawn_path("/initrd/bin/inputdiag.elf", 0, NULL);
+        if (!focus_existing_by_title("Input Diagnostics")) {
+            (void)process_spawn_path("/initrd/bin/inputdiag.elf", 0, NULL);
+        }
     } else if (action == 104) {
-        static const char *const sargv[3] = { "about", "--shortcuts", NULL };
-        (void)process_spawn_path("/initrd/bin/about.elf", 2, sargv);
+        if (!focus_existing_by_title("About BrunOS")) {
+            static const char *const sargv[3] = { "about", "--shortcuts", NULL };
+            (void)process_spawn_path("/initrd/bin/about.elf", 2, sargv);
+        }
+    } else if (action == 105 || action == 15) {
+        if (!focus_existing_by_title("Control Panel")) {
+            (void)process_spawn_path("/initrd/bin/ctrlpanel.elf", 0, NULL);
+        }
+    } else if (action == 3) {
+        if (!focus_existing_by_title("About BrunOS")) {
+            (void)process_spawn_path("/initrd/bin/about.elf", 0, NULL);
+        }
     } else if (action >= 0 && action < 6) {
         (void)process_spawn_path(g_app_paths[action], 0, NULL);
     } else if (action == 6) {
@@ -2141,11 +2199,6 @@ static void execute_menu_action(int action) {
         (void)process_spawn_path("/initrd/bin/mines.elf", 0, NULL);
     } else if (action == 13) {
         (void)process_spawn_path("/initrd/bin/snake.elf", 0, NULL);
-    } else if (action == 14) {
-        (void)process_spawn_path("/initrd/bin/wallpaper.elf", 0, NULL);
-    } else if (action == 15) {
-        static const char *const sargv[3] = { "about", "--shortcuts", NULL };
-        (void)process_spawn_path("/initrd/bin/about.elf", 2, sargv);
     }
 }
 

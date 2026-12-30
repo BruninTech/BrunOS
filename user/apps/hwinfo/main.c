@@ -1,6 +1,7 @@
 #include <brunos/gui.h>
 #include <brunos/hwinfo.h>
 #include <brunos/input.h>
+#include <brunos/syscall.h>
 #include <brunos/theme.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -134,7 +135,12 @@ static void render(void) {
 int main(void) {
     (void)theme_get(&g_theme);
     (void)hwinfo_get(&g_hw);
-    if (win_create(200, 120, WIN_W, WIN_H, "Hardware Info", &g_win) < 0) {
+    int64_t wc = win_create_flags(200, 120, WIN_W, WIN_H, WIN_FLAG_SINGLE_INSTANCE,
+                                  "Hardware Info", &g_win);
+    if (wc == -BRUNOS_EEXIST) {
+        return 0;
+    }
+    if (wc < 0) {
         return 1;
     }
     render();

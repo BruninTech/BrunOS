@@ -3,19 +3,24 @@
 #include "brunos/syscall.h"
 #include "string.h"
 
-int64_t win_create(int32_t x, int32_t y, uint32_t w, uint32_t h,
-                   const char *title, struct win_info *out) {
+int64_t win_create_flags(int32_t x, int32_t y, uint32_t w, uint32_t h,
+                         uint32_t flags, const char *title, struct win_info *out) {
     struct win_create_req req;
     memset(&req, 0, sizeof(req));
     req.x = x;
     req.y = y;
     req.width = w;
     req.height = h;
-    req.flags = WIN_FLAG_NONE;
+    req.flags = flags;
     if (title != NULL) {
         strncpy(req.title, title, GUI_TITLE_MAX - 1);
     }
     return sys_win_create(&req, out);
+}
+
+int64_t win_create(int32_t x, int32_t y, uint32_t w, uint32_t h,
+                   const char *title, struct win_info *out) {
+    return win_create_flags(x, y, w, h, WIN_FLAG_NONE, title, out);
 }
 
 int64_t win_destroy(uint32_t win_id) {
