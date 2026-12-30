@@ -2,6 +2,7 @@
 #include <brunos/hwinfo.h>
 #include <brunos/syscall.h>
 #include <brunos/sysinfo.h>
+#include <brunos/theme.h>
 #include <brunos/time.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -10,19 +11,163 @@
 #include <string.h>
 #include <unistd.h>
 
-#define LINE_MAX      256
-#define HISTORY_MAX   32
-#define MAX_ARGS      32
-#define COMP_MAX      64
+#define LINE_MAX        256
+#define HISTORY_MAX     64
+#define MAX_ARGS        32
+#define COMP_MAX        64
+#define MAX_ENV_VARS    48
+#define ENV_KEY_MAX     32
+#define ENV_VAL_MAX     128
+#define MAX_ALIASES     32
+#define ALIAS_NAME_MAX  32
+#define ALIAS_VAL_MAX   160
+#define RC_PATH         "/disk/System/brunshrc"
+#define HIST_PATH       "/disk/System/history"
+#define RC_MAX_BYTES    16384u
+#define RC_MAX_LINES    128
+
+struct env_entry {
+    bool used;
+    char key[ENV_KEY_MAX];
+    char val[ENV_VAL_MAX];
+};
+
+struct alias_entry {
+    bool used;
+    char name[ALIAS_NAME_MAX];
+    char val[ALIAS_VAL_MAX];
+};
 
 static char g_cwd[VFS_PATH_MAX] = "/";
 static char g_history[HISTORY_MAX][LINE_MAX];
 static int  g_hist_count = 0;
+static struct env_entry g_env[MAX_ENV_VARS];
+static struct alias_entry g_aliases[MAX_ALIASES];
+static int  g_last_status = 0;
+static bool g_in_rc = false;
 
 static const char *const g_builtins[] = {
     "help", "ls", "cd", "pwd", "cat", "echo", "mkdir", "rm",
-    "cp", "mv", "clear", "mem", "fetch", "date", "hwinfo", "desktop", "exit", "reboot", NULL
+    "cp", "mv", "clear", "mem", "fetch", "date", "hwinfo",
+    "export", "unset", "env", "alias", "unalias", "history",
+    "desktop", "exit", "reboot", NULL
 };
+
+static bool disk_is_mounted(void) {
+    struct vfs_stat st;
+    return (stat("/disk", &st) == 0 && st.type == VFS_TYPE_DIR);
+}
+
+static bool valid_ident_name(const char *s, bool allow_dash) {
+    if (s == NULL || s[0] == '\0') return false;
+    char c = s[0];
+    if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_')) {
+        return false;
+    }
+    for (int i = 1; s[i] != '\0'; i++) {
+        c = s[i];
+        bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                  (c >= '0' && c <= '9') || c == '_' || (allow_dash && c == '-');
+        if (!ok) return false;
+    }
+    return true;
+}
+
+static const char *env_get(const char *key) {
+    if (key == NULL) return NULL;
+    for (int i = 0; i < MAX_ENV_VARS; i++) {
+        if (g_env[i].used && strcmp(g_env[i].key, key) == 0) {
+            return g_env[i].val;
+        }
+    }
+    return NULL;
+}
+
+static bool env_set(const char *key, const char *val) {
+    if (!valid_ident_name(key, false)) return false;
+    for (int i = 0; i < MAX_ENV_VARS; i++) {
+        if (g_env[i].used && strcmp(g_env[i].key, key) == 0) {
+            strncpy(g_env[i].val, val ? val : "", ENV_VAL_MAX - 1);
+            g_env[i].val[ENV_VAL_MAX - 1] = '\0';
+            return true;
+        }
+    }
+    for (int i = 0; i < MAX_ENV_VARS; i++) {
+        if (!g_env[i].used) {
+            g_env[i].used = true;
+            strncpy(g_env[i].key, key, ENV_KEY_MAX - 1);
+            g_env[i].key[ENV_KEY_MAX - 1] = '\0';
+            strncpy(g_env[i].val, val ? val : "", ENV_VAL_MAX - 1);
+            g_env[i].val[ENV_VAL_MAX - 1] = '\0';
+            return true;
+        }
+    }
+    return false;
+}
+
+static void env_unset(const char *key) {
+    for (int i = 0; i < MAX_ENV_VARS; i++) {
+        if (g_env[i].used && strcmp(g_env[i].key, key) == 0) {
+            g_env[i].used = false;
+            g_env[i].key[0] = '\0';
+            g_env[i].val[0] = '\0';
+            return;
+        }
+    }
+}
+
+static void env_init(void) {
+    memset(g_env, 0, sizeof(g_env));
+    (void)env_set("USER", "user");
+    (void)env_set("HOST", "brunsh");
+    (void)env_set("HOME", "/");
+    (void)env_set("PWD", g_cwd);
+    (void)env_set("PATH", "/initrd/bin:/initrd/tests");
+    (void)env_set("PS1", "classic");
+}
+
+static const char *alias_get(const char *name) {
+    for (int i = 0; i < MAX_ALIASES; i++) {
+        if (g_aliases[i].used && strcmp(g_aliases[i].name, name) == 0) {
+            return g_aliases[i].val;
+        }
+    }
+    return NULL;
+}
+
+static bool alias_set(const char *name, const char *val) {
+    if (!valid_ident_name(name, true)) return false;
+    for (int i = 0; i < MAX_ALIASES; i++) {
+        if (g_aliases[i].used && strcmp(g_aliases[i].name, name) == 0) {
+            strncpy(g_aliases[i].val, val ? val : "", ALIAS_VAL_MAX - 1);
+            g_aliases[i].val[ALIAS_VAL_MAX - 1] = '\0';
+            return true;
+        }
+    }
+    for (int i = 0; i < MAX_ALIASES; i++) {
+        if (!g_aliases[i].used) {
+            g_aliases[i].used = true;
+            strncpy(g_aliases[i].name, name, ALIAS_NAME_MAX - 1);
+            g_aliases[i].name[ALIAS_NAME_MAX - 1] = '\0';
+            strncpy(g_aliases[i].val, val ? val : "", ALIAS_VAL_MAX - 1);
+            g_aliases[i].val[ALIAS_VAL_MAX - 1] = '\0';
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool alias_remove(const char *name) {
+    for (int i = 0; i < MAX_ALIASES; i++) {
+        if (g_aliases[i].used && strcmp(g_aliases[i].name, name) == 0) {
+            g_aliases[i].used = false;
+            g_aliases[i].name[0] = '\0';
+            g_aliases[i].val[0] = '\0';
+            return true;
+        }
+    }
+    return false;
+}
 
 static void write_str(int fd, const char *s) {
     size_t len = strlen(s);
@@ -114,9 +259,104 @@ static const char *path_basename(const char *path) {
     return base;
 }
 
-static void format_prompt(char buf[VFS_PATH_MAX + 32]) {
-    (void)snprintf(buf, VFS_PATH_MAX + 32,
-                   "\x1b[96mbrunsh\x1b[0m:\x1b[94m%s\x1b[0m$ ", g_cwd);
+static const char *accent_ansi_from_rgb(uint32_t c) {
+    int r = (int)((c >> 16) & 0xFFu);
+    int g = (int)((c >> 8) & 0xFFu);
+    int b = (int)(c & 0xFFu);
+    if (r > g + 40 && r > b + 40) return "\x1b[91m";
+    if (g > r + 40 && g > b + 40) return "\x1b[92m";
+    if (r > b + 40 && g > b + 40) return "\x1b[93m";
+    if (b > r + 40 && g > r + 40) return "\x1b[96m";
+    if (r > g + 40 && b > g + 40) return "\x1b[95m";
+    return "\x1b[94m";
+}
+
+static void theme_prompt_colors(const char **out_user, const char **out_path) {
+    struct brunos_theme th;
+    (void)theme_get(&th);
+    if (th.id == THEME_ID_LIGHT) {
+        *out_user = "\x1b[34m";
+        *out_path = "\x1b[36m";
+    } else if (th.id == THEME_ID_LUNA) {
+        *out_user = "\x1b[92m";
+        *out_path = "\x1b[94m";
+    } else if (th.id == THEME_ID_CUSTOM) {
+        *out_user = accent_ansi_from_rgb(th.accent);
+        *out_path = accent_ansi_from_rgb(th.border_active);
+    } else {
+        *out_user = "\x1b[96m";
+        *out_path = "\x1b[94m";
+    }
+}
+
+static void append_str(char *dst, size_t cap, size_t *pos, const char *s) {
+    if (s == NULL) return;
+    while (*s != '\0' && *pos + 1 < cap) {
+        dst[(*pos)++] = *s++;
+    }
+    dst[*pos] = '\0';
+}
+
+static void format_prompt(char buf[VFS_PATH_MAX + 128]) {
+    const char *ps1 = env_get("PS1");
+    if (ps1 == NULL || ps1[0] == '\0') ps1 = "classic";
+
+    const char *tmpl = ps1;
+    if (strcmp(ps1, "classic") == 0)      tmpl = "%u@%h:%d$ ";
+    else if (strcmp(ps1, "minimal") == 0) tmpl = "%d $ ";
+    else if (strcmp(ps1, "timed") == 0)   tmpl = "[%t] %u@%h:%d$ ";
+    else if (strcmp(ps1, "arrow") == 0)   tmpl = "%u@%h %d -> ";
+
+    const char *col_u = "\x1b[96m";
+    const char *col_d = "\x1b[94m";
+    theme_prompt_colors(&col_u, &col_d);
+
+    const char *user = env_get("USER"); if (user == NULL) user = "user";
+    const char *host = env_get("HOST"); if (host == NULL) host = "brunsh";
+
+    size_t pos = 0;
+    size_t cap = VFS_PATH_MAX + 128;
+    buf[0] = '\0';
+    for (const char *p = tmpl; *p != '\0' && pos + 1 < cap; p++) {
+        if (*p == '%' && p[1] != '\0') {
+            p++;
+            if (*p == 'u') {
+                append_str(buf, cap, &pos, col_u);
+                append_str(buf, cap, &pos, user);
+                append_str(buf, cap, &pos, "\x1b[0m");
+            } else if (*p == 'h') {
+                append_str(buf, cap, &pos, col_u);
+                append_str(buf, cap, &pos, host);
+                append_str(buf, cap, &pos, "\x1b[0m");
+            } else if (*p == 'd') {
+                append_str(buf, cap, &pos, col_d);
+                append_str(buf, cap, &pos, g_cwd);
+                append_str(buf, cap, &pos, "\x1b[0m");
+            } else if (*p == 't') {
+                struct brunos_time_info ti;
+                char tbuf[16];
+                if (time_get(&ti) == 0) {
+                    (void)snprintf(tbuf, sizeof(tbuf), "%02u:%02u", ti.hour, ti.minute);
+                } else {
+                    strcpy(tbuf, "00:00");
+                }
+                append_str(buf, cap, &pos, tbuf);
+            } else if (*p == '?') {
+                char ebuf[16];
+                (void)snprintf(ebuf, sizeof(ebuf), "%d", g_last_status);
+                append_str(buf, cap, &pos, ebuf);
+            } else if (*p == '%') {
+                buf[pos++] = '%';
+                buf[pos] = '\0';
+            } else {
+                buf[pos++] = *p;
+                buf[pos] = '\0';
+            }
+        } else {
+            buf[pos++] = *p;
+            buf[pos] = '\0';
+        }
+    }
 }
 
 static void redraw_line(const char *prompt, const char *line, int len, int cursor) {
@@ -131,7 +371,22 @@ static void redraw_line(const char *prompt, const char *line, int len, int curso
     }
 }
 
-static void history_add(const char *line) {
+static void history_save(void) {
+    if (!disk_is_mounted()) return;
+    (void)mkdir("/disk/System");
+    int64_t fd = open(HIST_PATH, O_CREAT | O_WRONLY | O_TRUNC);
+    if (fd < 0) return;
+    for (int i = 0; i < g_hist_count; i++) {
+        size_t len = strlen(g_history[i]);
+        if (len > 0) {
+            (void)write((int)fd, g_history[i], len);
+            (void)write((int)fd, "\n", 1);
+        }
+    }
+    close((int)fd);
+}
+
+static void history_add_internal(const char *line, bool persist) {
     if (line[0] == '\0') return;
     if (g_hist_count > 0 && strcmp(g_history[g_hist_count - 1], line) == 0) {
         return;
@@ -145,6 +400,46 @@ static void history_add(const char *line) {
     strncpy(g_history[g_hist_count], line, LINE_MAX - 1);
     g_history[g_hist_count][LINE_MAX - 1] = '\0';
     g_hist_count++;
+    if (persist) {
+        history_save();
+    }
+}
+
+static void history_add(const char *line) {
+    history_add_internal(line, !g_in_rc);
+}
+
+static void history_load(void) {
+    if (!disk_is_mounted()) return;
+    int64_t fd = open(HIST_PATH, O_RDONLY);
+    if (fd < 0) return;
+    char *buf = (char *)malloc(RC_MAX_BYTES + 1u);
+    if (buf == NULL) {
+        close((int)fd);
+        return;
+    }
+    size_t got = 0;
+    while (got < RC_MAX_BYTES) {
+        int64_t n = read((int)fd, buf + got, RC_MAX_BYTES - got);
+        if (n <= 0) break;
+        got += (size_t)n;
+    }
+    close((int)fd);
+    buf[got] = '\0';
+
+    char *p = buf;
+    while (*p != '\0') {
+        char *ln = p;
+        while (*p != '\0' && *p != '\n' && *p != '\r') p++;
+        if (*p != '\0') {
+            *p++ = '\0';
+            while (*p == '\n' || *p == '\r') p++;
+        }
+        if (ln[0] != '\0') {
+            history_add_internal(ln, false);
+        }
+    }
+    free(buf);
 }
 
 static int read_byte(void) {
@@ -299,7 +594,7 @@ static void handle_tab_completion(const char *prompt, char *line, int *len, int 
 }
 
 static bool read_line(char *line) {
-    char prompt[VFS_PATH_MAX + 32];
+    char prompt[VFS_PATH_MAX + 128];
     format_prompt(prompt);
     write_str(1, prompt);
 
@@ -437,6 +732,111 @@ static bool read_line(char *line) {
     }
 }
 
+static void expand_env_vars(const char *src, char *dst, size_t cap) {
+    size_t pos = 0;
+    char quote = 0;
+    dst[0] = '\0';
+
+    for (const char *p = src; *p != '\0' && pos + 1 < cap; ) {
+        if (*p == '\'' && quote != '"') {
+            quote = (quote == '\'') ? 0 : '\'';
+            dst[pos++] = *p++;
+            continue;
+        }
+        if (*p == '"' && quote != '\'') {
+            quote = (quote == '"') ? 0 : '"';
+            dst[pos++] = *p++;
+            continue;
+        }
+        if (*p == '$' && quote != '\'') {
+            if (p[1] == '?') {
+                char ebuf[16];
+                (void)snprintf(ebuf, sizeof(ebuf), "%d", g_last_status);
+                append_str(dst, cap, &pos, ebuf);
+                p += 2;
+                continue;
+            }
+            if (p[1] == '{') {
+                const char *s = p + 2;
+                const char *e = strchr(s, '}');
+                if (e != NULL && e > s && (size_t)(e - s) < ENV_KEY_MAX) {
+                    char key[ENV_KEY_MAX];
+                    size_t klen = (size_t)(e - s);
+                    memcpy(key, s, klen);
+                    key[klen] = '\0';
+                    const char *val = env_get(key);
+                    if (val != NULL) append_str(dst, cap, &pos, val);
+                    p = e + 1;
+                    continue;
+                }
+            } else if ((p[1] >= 'A' && p[1] <= 'Z') ||
+                       (p[1] >= 'a' && p[1] <= 'z') || p[1] == '_') {
+                char key[ENV_KEY_MAX];
+                size_t klen = 0;
+                p++;
+                while (((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') ||
+                        (*p >= '0' && *p <= '9') || *p == '_') && klen + 1 < ENV_KEY_MAX) {
+                    key[klen++] = *p++;
+                }
+                key[klen] = '\0';
+                const char *val = env_get(key);
+                if (val != NULL) append_str(dst, cap, &pos, val);
+                continue;
+            }
+        }
+        dst[pos++] = *p++;
+    }
+    dst[pos] = '\0';
+}
+
+static void expand_aliases(const char *src, char *dst, size_t cap) {
+    char work[LINE_MAX * 2];
+    strncpy(work, src, sizeof(work) - 1);
+    work[sizeof(work) - 1] = '\0';
+
+    char visited[4][ALIAS_NAME_MAX];
+    int vcnt = 0;
+
+    for (int hop = 0; hop < 4; hop++) {
+        char *p = work;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '\0' || *p == '\'' || *p == '"') break;
+        char *end = p;
+        while (*end != '\0' && *end != ' ' && *end != '\t' && *end != '>') end++;
+        size_t nlen = (size_t)(end - p);
+        if (nlen == 0 || nlen >= ALIAS_NAME_MAX) break;
+
+        char name[ALIAS_NAME_MAX];
+        memcpy(name, p, nlen);
+        name[nlen] = '\0';
+
+        /* Do not expand alias definitions themselves */
+        if (strcmp(name, "alias") == 0 || strcmp(name, "unalias") == 0) break;
+
+        bool seen = false;
+        for (int i = 0; i < vcnt; i++) {
+            if (strcmp(visited[i], name) == 0) { seen = true; break; }
+        }
+        if (seen) break;
+
+        const char *rep = alias_get(name);
+        if (rep == NULL) break;
+
+        strncpy(visited[vcnt++], name, ALIAS_NAME_MAX - 1);
+        visited[vcnt - 1][ALIAS_NAME_MAX - 1] = '\0';
+
+        char next[LINE_MAX * 2];
+        size_t pos = 0;
+        next[0] = '\0';
+        append_str(next, sizeof(next), &pos, rep);
+        append_str(next, sizeof(next), &pos, end);
+        strcpy(work, next);
+    }
+
+    strncpy(dst, work, cap - 1);
+    dst[cap - 1] = '\0';
+}
+
 static int parse_command(char *line, char *argv[MAX_ARGS + 1],
                          char **redir_path, bool *redir_append) {
     *redir_path = NULL;
@@ -506,10 +906,18 @@ static void cmd_help(int out_fd) {
         "  fetch               Show system summary\n"
         "  date                Show current date, time, timezone and RTC mode\n"
         "  hwinfo              Show CPU, RAM, display, storage and PCI hardware\n"
+        "  export [KEY=VAL..]  Set/list environment variables ($VAR, ${VAR}, $?)\n"
+        "  unset <KEY>...      Remove environment variable(s)\n"
+        "  env                 Print environment variables\n"
+        "  alias [name='cmd']  List or define command alias\n"
+        "  unalias <name>...   Remove alias(es)\n"
+        "  history             Show command history (/disk/System/history)\n"
         "  desktop             Return to the GUI desktop\n"
         "  exit [code]         Exit the shell\n"
         "  reboot              Reboot the system\n"
         "  <prog> [args...]    Run ELF from /initrd/bin or /initrd/tests\n"
+        "PS1 presets: classic, minimal, timed, arrow | Tokens: %u %h %d %t %? %\n"
+        "Startup: /disk/System/brunshrc (auto-run when /disk is mounted)\n"
         "Keys: Arrows (edit/history), Home/End, Del, Tab (complete), Ctrl+C (kill), Ctrl+L (clear), F2 (ABNT2/US)\n");
 }
 
@@ -556,9 +964,11 @@ static void cmd_ls(int argc, char **argv, int out_fd) {
 
 static void cmd_cd(int argc, char **argv) {
     char target[VFS_PATH_MAX];
-    const char *arg = (argc > 1) ? argv[1] : "/";
+    const char *home = env_get("HOME");
+    const char *arg = (argc > 1) ? argv[1] : ((home && home[0]) ? home : "/");
     if (!resolve_path(arg, target)) {
         write_err("cd", "path too long", -1);
+        g_last_status = 1;
         return;
     }
 
@@ -566,13 +976,17 @@ static void cmd_cd(int argc, char **argv) {
     int64_t r = stat(target, &st);
     if (r < 0) {
         write_err("cd", target, r);
+        g_last_status = 1;
         return;
     }
     if (st.type != VFS_TYPE_DIR) {
         write_err("cd", "not a directory", -BRUNOS_ENOTDIR);
+        g_last_status = 1;
         return;
     }
     strcpy(g_cwd, target);
+    (void)env_set("PWD", g_cwd);
+    g_last_status = 0;
 }
 
 static void cmd_cat(int argc, char **argv, int out_fd) {
@@ -842,8 +1256,18 @@ static void cmd_fetch(int out_fd) {
     char lines[20][144];
     int nlines = 0;
 
-    (void)snprintf(lines[nlines++], sizeof(lines[0]), "\x1b[1;96mBrunOS\x1b[0m");
-    (void)snprintf(lines[nlines++], sizeof(lines[0]), "------");
+    const char *fuser = env_get("USER"); if (!fuser || !fuser[0]) fuser = "user";
+    const char *fhost = env_get("HOST"); if (!fhost || !fhost[0]) fhost = "brunsh";
+    char hdr[96];
+    (void)snprintf(hdr, sizeof(hdr), "%s@%s", fuser, fhost);
+    size_t hlen = strlen(hdr);
+    char uline[96];
+    if (hlen >= sizeof(uline)) hlen = sizeof(uline) - 1;
+    memset(uline, '-', hlen);
+    uline[hlen] = '\0';
+
+    (void)snprintf(lines[nlines++], sizeof(lines[0]), "\x1b[1;96m%s\x1b[0m", hdr);
+    (void)snprintf(lines[nlines++], sizeof(lines[0]), "%s", uline);
     (void)snprintf(lines[nlines++], sizeof(lines[0]),
                    "\x1b[94mOS\x1b[0m: BrunOS x86_64");
     (void)snprintf(lines[nlines++], sizeof(lines[0]),
@@ -861,8 +1285,10 @@ static void cmd_fetch(int out_fd) {
                    hw->fb_width, hw->fb_height, hw->fb_bpp);
 
     if (hw->gui_active) {
+        struct brunos_theme th;
+        (void)theme_get(&th);
         (void)snprintf(lines[nlines++], sizeof(lines[0]),
-                       "\x1b[94mDesktop\x1b[0m: BrunOS Desktop");
+                       "\x1b[94mDesktop\x1b[0m: BrunOS Desktop (%s)", theme_name(th.id));
         (void)snprintf(lines[nlines++], sizeof(lines[0]),
                        "\x1b[94mWM\x1b[0m: BrunOS Compositor");
     }
@@ -961,11 +1387,21 @@ static bool try_resolve_exec(const char *cmd, char out[VFS_PATH_MAX]) {
     return false;
 }
 
-static void execute_line(char *line) {
+static void execute_line(char *raw_line) {
+    char aliased[LINE_MAX * 2];
+    char expanded[LINE_MAX * 2];
+    /* Skip blank / comment lines */
+    const char *trim = raw_line;
+    while (*trim == ' ' || *trim == '\t') trim++;
+    if (*trim == '\0' || *trim == '#') return;
+
+    expand_aliases(trim, aliased, sizeof(aliased));
+    expand_env_vars(aliased, expanded, sizeof(expanded));
+
     char *argv[MAX_ARGS + 1];
     char *redir_path = NULL;
     bool redir_append = false;
-    int argc = parse_command(line, argv, &redir_path, &redir_append);
+    int argc = parse_command(expanded, argv, &redir_path, &redir_append);
     if (argc == 0) return;
 
     int out_fd = 1;
@@ -974,12 +1410,14 @@ static void execute_line(char *line) {
         char rpath[VFS_PATH_MAX];
         if (!resolve_path(redir_path, rpath)) {
             write_err("redir", "path too long", -1);
+            g_last_status = 1;
             return;
         }
         uint32_t flags = O_CREAT | O_WRONLY | (redir_append ? O_APPEND : O_TRUNC);
         int64_t rfd = open(rpath, flags);
         if (rfd < 0) {
             write_err("redir", redir_path, rfd);
+            g_last_status = 1;
             return;
         }
         opened_redir = (int)rfd;
@@ -989,56 +1427,149 @@ static void execute_line(char *line) {
     const char *cmd = argv[0];
     if (strcmp(cmd, "help") == 0) {
         cmd_help(out_fd);
+        g_last_status = 0;
     } else if (strcmp(cmd, "ls") == 0) {
         cmd_ls(argc, argv, out_fd);
+        g_last_status = 0;
     } else if (strcmp(cmd, "cd") == 0) {
         cmd_cd(argc, argv);
     } else if (strcmp(cmd, "pwd") == 0) {
         out_printf(out_fd, "%s\n", g_cwd);
+        g_last_status = 0;
     } else if (strcmp(cmd, "cat") == 0) {
         cmd_cat(argc, argv, out_fd);
+        g_last_status = 0;
     } else if (strcmp(cmd, "echo") == 0) {
         for (int i = 1; i < argc; i++) {
             if (i > 1) write_char(out_fd, ' ');
             write_str(out_fd, argv[i]);
         }
         write_char(out_fd, '\n');
+        g_last_status = 0;
+    } else if (strcmp(cmd, "env") == 0) {
+        for (int i = 0; i < MAX_ENV_VARS; i++) {
+            if (g_env[i].used) {
+                out_printf(out_fd, "%s=%s\n", g_env[i].key, g_env[i].val);
+            }
+        }
+        g_last_status = 0;
+    } else if (strcmp(cmd, "export") == 0) {
+        if (argc == 1) {
+            for (int i = 0; i < MAX_ENV_VARS; i++) {
+                if (g_env[i].used) {
+                    out_printf(out_fd, "export %s='%s'\n", g_env[i].key, g_env[i].val);
+                }
+            }
+            g_last_status = 0;
+        } else {
+            g_last_status = 0;
+            for (int i = 1; i < argc; i++) {
+                char *eq = strchr(argv[i], '=');
+                if (eq == NULL) {
+                    write_err("export", "usage: export KEY=VAL", -1);
+                    g_last_status = 1;
+                    continue;
+                }
+                *eq = '\0';
+                if (!env_set(argv[i], eq + 1)) {
+                    write_err("export", "invalid name or env full", -1);
+                    g_last_status = 1;
+                }
+            }
+        }
+    } else if (strcmp(cmd, "unset") == 0) {
+        for (int i = 1; i < argc; i++) {
+            env_unset(argv[i]);
+        }
+        g_last_status = 0;
+    } else if (strcmp(cmd, "alias") == 0) {
+        if (argc == 1) {
+            for (int i = 0; i < MAX_ALIASES; i++) {
+                if (g_aliases[i].used) {
+                    out_printf(out_fd, "alias %s='%s'\n", g_aliases[i].name, g_aliases[i].val);
+                }
+            }
+            g_last_status = 0;
+        } else {
+            g_last_status = 0;
+            for (int i = 1; i < argc; i++) {
+                char *eq = strchr(argv[i], '=');
+                if (eq == NULL) {
+                    const char *v = alias_get(argv[i]);
+                    if (v != NULL) {
+                        out_printf(out_fd, "alias %s='%s'\n", argv[i], v);
+                    } else {
+                        write_err("alias", "not found", -BRUNOS_ENOENT);
+                        g_last_status = 1;
+                    }
+                    continue;
+                }
+                *eq = '\0';
+                if (!alias_set(argv[i], eq + 1)) {
+                    write_err("alias", "invalid name or table full", -1);
+                    g_last_status = 1;
+                }
+            }
+        }
+    } else if (strcmp(cmd, "unalias") == 0) {
+        g_last_status = 0;
+        for (int i = 1; i < argc; i++) {
+            if (!alias_remove(argv[i])) {
+                write_err("unalias", argv[i], -BRUNOS_ENOENT);
+                g_last_status = 1;
+            }
+        }
+    } else if (strcmp(cmd, "history") == 0) {
+        for (int i = 0; i < g_hist_count; i++) {
+            out_printf(out_fd, "%3d  %s\n", i + 1, g_history[i]);
+        }
+        g_last_status = 0;
     } else if (strcmp(cmd, "mkdir") == 0) {
-        if (argc < 2) write_err("mkdir", "usage: mkdir <dir>...", -1);
+        g_last_status = 0;
+        if (argc < 2) { write_err("mkdir", "usage: mkdir <dir>...", -1); g_last_status = 1; }
         for (int i = 1; i < argc; i++) {
             char path[VFS_PATH_MAX];
             if (!resolve_path(argv[i], path)) {
                 write_err("mkdir", "path too long", -1);
+                g_last_status = 1;
                 continue;
             }
             int64_t r = mkdir(path);
-            if (r < 0) write_err("mkdir", argv[i], r);
+            if (r < 0) { write_err("mkdir", argv[i], r); g_last_status = 1; }
         }
     } else if (strcmp(cmd, "rm") == 0) {
-        if (argc < 2) write_err("rm", "usage: rm <path>...", -1);
+        g_last_status = 0;
+        if (argc < 2) { write_err("rm", "usage: rm <path>...", -1); g_last_status = 1; }
         for (int i = 1; i < argc; i++) {
             char path[VFS_PATH_MAX];
             if (!resolve_path(argv[i], path)) {
                 write_err("rm", "path too long", -1);
+                g_last_status = 1;
                 continue;
             }
             int64_t r = unlink(path);
-            if (r < 0) write_err("rm", argv[i], r);
+            if (r < 0) { write_err("rm", argv[i], r); g_last_status = 1; }
         }
     } else if (strcmp(cmd, "cp") == 0) {
         cmd_cp(argc, argv);
+        g_last_status = 0;
     } else if (strcmp(cmd, "mv") == 0) {
         cmd_mv(argc, argv);
+        g_last_status = 0;
     } else if (strcmp(cmd, "clear") == 0) {
         write_str(out_fd, "\x1b[2J\x1b[H");
+        g_last_status = 0;
     } else if (strcmp(cmd, "mem") == 0) {
         cmd_mem(out_fd);
+        g_last_status = 0;
     } else if (strcmp(cmd, "fetch") == 0) {
         cmd_fetch(out_fd);
+        g_last_status = 0;
     } else if (strcmp(cmd, "date") == 0) {
         struct brunos_time_info ti;
         if (time_get(&ti) < 0) {
             write_err("date", "time_get failed", -1);
+            g_last_status = 1;
         } else {
             int32_t mag = (ti.tz_offset_min < 0) ? -ti.tz_offset_min : ti.tz_offset_min;
             out_printf(out_fd, "%04u-%02u-%02u %02u:%02u:%02u (UTC%c%02d:%02d, RTC=%s)\n"
@@ -1049,11 +1580,13 @@ static void execute_line(char *line) {
                        ti.rtc_local ? "LOCAL" : "UTC",
                        ti.hw_year, ti.hw_month, ti.hw_day,
                        ti.hw_hour, ti.hw_minute, ti.hw_second);
+            g_last_status = 0;
         }
     } else if (strcmp(cmd, "hwinfo") == 0) {
         struct brunos_hwinfo *hw = (struct brunos_hwinfo *)malloc(sizeof(*hw));
         if (hw == NULL || hwinfo_get(hw) < 0) {
             write_err("hwinfo", "failed to query hardware info", -1);
+            g_last_status = 1;
         } else {
             uint64_t tot_mib = (hw->total_pages * hw->page_size) / (1024ULL * 1024ULL);
             uint64_t hi_mib  = (hw->above_4g_pages * hw->page_size) / (1024ULL * 1024ULL);
@@ -1074,37 +1607,53 @@ static void execute_line(char *line) {
                            p->class_code, p->subclass, p->irq_line,
                            hwinfo_pci_class_name(p->class_code, p->subclass));
             }
+            g_last_status = 0;
         }
         if (hw != NULL) free(hw);
     } else if (strcmp(cmd, "desktop") == 0) {
         int64_t r = sys_desktop();
         if (r == -BRUNOS_EBUSY) {
             write_str(out_fd, "You're already in the desktop. Nice try.\n");
+            g_last_status = 0;
         } else if (r < 0) {
             write_err("desktop", "failed", r);
+            g_last_status = 1;
         } else {
             exit(0);
         }
     } else if (strcmp(cmd, "exit") == 0) {
-        int code = (argc > 1) ? atoi(argv[1]) : 0;
-        if (opened_redir >= 0) {
-            close(opened_redir);
+        if (g_in_rc) {
+            write_err("brunshrc", "ignoring 'exit' inside startup script", -1);
+            g_last_status = 0;
+        } else {
+            int code = (argc > 1) ? atoi(argv[1]) : 0;
+            if (opened_redir >= 0) {
+                close(opened_redir);
+            }
+            exit(code);
         }
-        exit(code);
     } else if (strcmp(cmd, "reboot") == 0) {
-        write_str(1, "Rebooting BrunOS...\n");
-        (void)reboot();
+        if (g_in_rc) {
+            write_err("brunshrc", "ignoring 'reboot' inside startup script", -1);
+            g_last_status = 0;
+        } else {
+            write_str(1, "Rebooting BrunOS...\n");
+            (void)reboot();
+        }
     } else {
         char exec_path[VFS_PATH_MAX];
         if (!try_resolve_exec(cmd, exec_path)) {
             write_err("brunsh", "command not found", -BRUNOS_ENOENT);
+            g_last_status = 127;
         } else {
             int64_t pid = spawn(exec_path, (const char *const *)argv);
             if (pid < 0) {
                 write_err(cmd, "spawn failed", pid);
+                g_last_status = 126;
             } else {
                 int status = 0;
                 (void)waitpid((uint64_t)pid, &status);
+                g_last_status = status;
                 if (status == -130) {
                     write_str(1, "^C\n");
                 } else if (status != 0) {
@@ -1119,8 +1668,50 @@ static void execute_line(char *line) {
     }
 }
 
+static void run_brunshrc(void) {
+    if (g_in_rc || !disk_is_mounted()) return;
+    int64_t fd = open(RC_PATH, O_RDONLY);
+    if (fd < 0) return;
+
+    char *buf = (char *)malloc(RC_MAX_BYTES + 1u);
+    if (buf == NULL) {
+        close((int)fd);
+        return;
+    }
+    size_t got = 0;
+    while (got < RC_MAX_BYTES) {
+        int64_t n = read((int)fd, buf + got, RC_MAX_BYTES - got);
+        if (n <= 0) break;
+        got += (size_t)n;
+    }
+    close((int)fd);
+    buf[got] = '\0';
+
+    g_in_rc = true;
+    int lines_run = 0;
+    char *p = buf;
+    while (*p != '\0' && lines_run < RC_MAX_LINES) {
+        char *ln = p;
+        while (*p != '\0' && *p != '\n' && *p != '\r') p++;
+        if (*p != '\0') {
+            *p++ = '\0';
+            while (*p == '\n' || *p == '\r') p++;
+        }
+        while (*ln == ' ' || *ln == '\t') ln++;
+        if (*ln == '\0' || *ln == '#') continue;
+        lines_run++;
+        execute_line(ln);
+    }
+    g_in_rc = false;
+    free(buf);
+}
+
 int main(void) {
     (void)sys_sigint_ignore(1);
+    env_init();
+    history_load();
+    run_brunshrc();
+
     write_str(1, "\x1b[96mBrunOS\x1b[0m shell (\x1b[94mbrunsh\x1b[0m). Type 'help' for commands.\n\n");
 
     char line[LINE_MAX];
