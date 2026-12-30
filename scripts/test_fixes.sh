@@ -313,9 +313,12 @@ click_at 56 60
 click_at 56 60
 wait_for_log "'Terminal (brunsh)'"
 sleep 0.3
-# Click taskbar clock (980, 748) to open Time & Date Settings
+# Click taskbar clock (980, 748) -> Calendar popup -> click "Date & Time Settings" (878, 704)
 click_at 980 748
-wait_for_log "'Time & Date Settings'"
+wait_for_log "[GUI] Calendar popup opened"
+sleep 0.2
+click_at 878 704
+wait_for_log "'Date & Time Settings'"
 sleep 0.3
 screendump_png "${FIX_DIR}/fix_timeset.ppm" "${FIX_DIR}/fix_timeset.png"
 cp "${FIX_DIR}/fix_timeset.png" "${ARTIFACT_DIR}/fix_timeset.png"

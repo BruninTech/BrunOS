@@ -333,6 +333,7 @@ test: $(ISO) $(SHELL_ISO) $(TEST_ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_shortcuts.sh $(ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" ./scripts/test_more_apps.sh $(ISO)
 	QEMU_ACCEL="$(QEMU_ACCEL)" QEMU_INPUT="$(QEMU_INPUT)" ./scripts/test_run_mouse.sh $(ISO)
+	QEMU_ACCEL="$(QEMU_ACCEL)" QEMU_INPUT="$(QEMU_INPUT)" ./scripts/test_polish_themes_shell.sh $(ISO) $(SHELL_ISO)
 
 clean:
 	rm -rf build serial.log /tmp/brunos-mon.sock

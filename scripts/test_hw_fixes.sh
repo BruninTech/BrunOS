@@ -276,17 +276,26 @@ qemu-system-x86_64 $QEMU_ACCEL -m 512M -cdrom "$ISO" \
 QEMU_PID=$!
 wait_for_log "$GUI_LOG" "Booting into GUI desktop"
 sleep 0.5
-# Right-click empty desktop at ~(512, 384) -> open context menu
+# Right-click empty desktop at ~(512, 384) -> open 2-item context menu
 mon_cmd "mouse_button 2"
 sleep 0.1
 mon_cmd "mouse_button 0"
 sleep 0.2
-# Click 4th item "Input Diagnostics" (offset +40, +106)
-mon_cmd "mouse_move 40 106"
+# Click 2nd item "Control Panel" (offset +40, +46)
+mon_cmd "mouse_move 40 46"
 sleep 0.15
 mon_cmd "mouse_button 1"
 sleep 0.1
 mon_cmd "mouse_button 0"
+wait_for_log "$GUI_LOG" "'Control Panel'"
+sleep 0.25
+# Move to Control Panel item 4 "Input Diagnostics" (513, 470) from (552, 430) -> (-39, +40)
+mon_cmd "mouse_move -39 40"
+sleep 0.15
+mon_cmd "mouse_button 1"
+sleep 0.1
+mon_cmd "mouse_button 0"
+wait_for_log "$GUI_LOG" "'Input Diagnostics'"
 sleep 0.6
 # Move mouse slightly so raw packets populate
 mon_cmd "mouse_move 18 -12"

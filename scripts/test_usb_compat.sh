@@ -171,29 +171,37 @@ cp "${USB_TEST_DIR}/usb_ram_only.png" "${ARTIFACT_DIR}/usb_ram_only.png"
 
 # Open every app and interact (About, Hardware Info, Terminal, File Manager, Editor,
 # Wallpaper Settings, Time Settings, Music Player, DOOM Launcher)
-# 1. Right-click empty desktop -> Wallpaper settings (apply solid color)
+# 1. Right-click empty desktop -> Theme Settings
 right_click_at 500 300
 sleep 0.15
 click_at 540 316
-wait_for_log "'Wallpaper Settings'"
+wait_for_log "'Theme Settings'"
 sleep 0.2
 mon_cmd "sendkey esc"
 sleep 0.15
 
-# 2. Right-click empty desktop -> Hardware Info
+# 2. Right-click empty desktop -> Control Panel -> Hardware Info
 right_click_at 500 300
 sleep 0.15
-click_at 540 376
+click_at 540 346
+wait_for_log "'Control Panel'"
+sleep 0.2
+click_at 513 414
 wait_for_log "'Hardware Info'"
 sleep 0.25
 screendump_png "${USB_TEST_DIR}/usb_hwinfo_gui.ppm" "${USB_TEST_DIR}/usb_hwinfo_gui.png"
 cp "${USB_TEST_DIR}/usb_hwinfo_gui.png" "${ARTIFACT_DIR}/usb_hwinfo_gui.png"
 mon_cmd "sendkey esc"
 sleep 0.15
+mon_cmd "sendkey esc"
+sleep 0.15
 
-# 3. Click taskbar clock -> Time & Date Settings -> Apply
+# 3. Click taskbar clock -> Calendar popup -> Date & Time Settings -> Apply
 click_at 980 748
-wait_for_log "'Time & Date Settings'"
+wait_for_log "[GUI] Calendar popup opened"
+sleep 0.2
+click_at 878 704
+wait_for_log "'Date & Time Settings'"
 sleep 0.15
 click_at 429 525   # Apply & Save (must stay RAM only!)
 sleep 0.15

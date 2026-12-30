@@ -18,21 +18,22 @@ It features a double-buffered desktop compositor inspired by Windows 8.1, Ring 3
 - **Memory & Scheduling:** Bitmap physical memory manager (supports >4 GiB RAM), own 4-level W^X page tables (`CR0.WP=1`, `NX=on`, PAT write-combining framebuffer), coalescing kernel heap, preemptive round-robin scheduler (10 ms slice) with guarded kernel stacks, and full FPU/SSE `fxsave`/`fxrstor` context switching.
 - **Userspace:** Ring 3 execution via `SYSCALL`/`SYSRET` (per-process address spaces, strict user pointer validation, crash isolation), ELF64 loader, pipes/mini-PTY, and a freestanding `libc` supporting `stdio`, `stdlib`, `string`, `math`, and window/audio syscalls.
 - **Filesystems & Storage:** Unified VFS combining a read-only USTAR `initrd` (`/initrd`), writable RAMFS (`/`), and persistent FAT32 with Long File Names (`/disk`) over ATA/IDE PIO and USB Mass Storage. Write safety locks RW access strictly to volumes labeled `BRUNOS64`.
-- **Shell (`brunsh`):** Runs in Ring 3 both in text mode and inside the GUI Terminal, with `help`, `ls`, `cd`, `pwd`, `cat`, `echo`, `mkdir`, `rm`, `cp`, `mv`, `clear`, `mem`, `fetch` (fastfetch-style with real detected info), `desktop`, `exit`, `reboot`, line editing, command history, tab completion, `Ctrl+C`, and ABNT2 accent support.
-- **GUI & Apps:** Double-buffered dirty-rect compositor with a crisp 12×19 arrow cursor, draggable/minimizable/closable windows, taskbar with live clock and layout indicator, 2-column Start menu and 2-column desktop icons (fit cleanly at both `1024×768` and `800×600`), `Alt+Tab` window switcher overlay, context menu, and force-close for unresponsive apps. Includes:
+- **Shell (`brunsh`):** Runs in Ring 3 both in text mode and inside the GUI Terminal, with `help`, `ls`, `cd`, `pwd`, `cat`, `echo`, `env`, `export`, `unset`, `alias`, `unalias`, `history`, `mkdir`, `rm`, `cp`, `mv`, `clear`, `mem`, `fetch` (fastfetch-style with real detected info, `$USER@$HOST`, and active theme), `date`, `hwinfo`, `desktop`, `exit`, `reboot`, line editing, inline-quoted arguments, tab completion, `Ctrl+C`, and ABNT2 accent support. Supports environment variables (`$USER`, `$HOST`, `$HOME`, `$PWD`, `$PATH`, `$PS1`, `$?` with `$VAR`/`${VAR}` expansion), customizable `PS1` presets (`classic`, `minimal`, `timed`, `arrow`) and tokens (`%u` user, `%h` host, `%d` path, `%t` `HH:MM`, `%?` exit status) tinted to match the active theme, startup auto-run from `/disk/System/brunshrc` (with lockout safeguards ignoring `exit`/`reboot` and bad commands), and persistent bounded history at `/disk/System/history` (silent no-op in RAM-only mode).
+- **GUI & Apps:** Double-buffered dirty-rect compositor with a crisp 12×19 arrow cursor, live **Themes** engine (**Dark**, **Light**, **Luna (XP)**, and **Custom** with RGB sliders & hex readout persisted to `/disk/System/theme.cfg`, with RAM-only fallback), adaptive bottom-right `"BrunOS"` watermark, draggable/minimizable/closable windows, taskbar with live clock + **Calendar popup** (spelled-out Gregorian date, `<`/`>` month navigation, today accent highlight, and `Date & Time Settings` button; closes on `Esc` or click-outside) and layout indicator, 2-column Start menu (with per-app swatch colors matching desktop icons) and 2-column desktop icons (fitting cleanly at both `1024×768` and `800×600`), 2-item desktop right-click menu (**Theme Settings**, **Control Panel**), single-instance enforcement for utility/settings apps (`Control Panel`, `Theme Settings`, `Date & Time Settings`, `Hardware Info`, `Input Diagnostics`, `About BrunOS`), `Alt+Tab` window switcher overlay, and force-close for unresponsive apps. Includes:
   - **Terminal** (runs `brunsh` over pipes with 200-line scrollback)
   - **File Manager** (browse, create, rename, delete with confirm, refresh, open text files in Editor and images in Image Viewer)
   - **Text Editor** (open, save, unsaved-changes prompt, blinking cursor with arrow & click navigation, `Ctrl+N`/`O`/`S`/`A`)
-  - **Calculator** (mouse & keyboard, main + numpad, `%`, `+/-`, `sqrt`, graceful div-by-zero/overflow)
-  - **Paint** (Pencil, Eraser, Line, Rect, FRect, Circle, iterative Fill, Picker, brush sizes, 16-color palette + RGB mixer, 5-level Undo, open PNG/JPEG/BMP, save 24-bit BMP)
-  - **Task Manager** (live CPU % bar + sparkline graph, RAM/uptime/window counts, `SYS_PROC_LIST`, safe `End Task`)
+  - **Calculator** (`Calc` — mouse & keyboard, main + numpad, `%`, `+/-`, `sqrt`, graceful div-by-zero/overflow)
+  - **Paint** (Pencil, Eraser, Line, Rect, FRect, Circle, iterative Fill, Picker, brush sizes, 16-color palette + RGB mixer, 5-level Undo, open PNG/JPEG/BMP, buffered 64 KiB 24-bit BMP save)
+  - **Task Manager** (`TaskMgr` — live CPU % bar + sparkline graph, RAM/uptime/window counts, `SYS_PROC_LIST`, safe `End Task`)
   - **Image Viewer** (PNG/JPEG/BMP via `stb_image`, prev/next, Fit/1:1/zoom/pan, corrupt-file guard, Set as Wallpaper)
   - **Minesweeper** (Beginner/Intermediate/Expert, safe first click, flood-fill, flags, chord-click, timer)
   - **Snake** (Arrow/WASD, turn queue, Pause, speed choice, persistent best score, **Walls ON / OFF wrap toggle**)
   - **Music Player** (WAV and MP3 via `minimp3`, seek, playlist, volume, keyboard controls, plays while minimized)
   - **DOOM Launcher & DOOM** (1x/2x/3x scale windows, full press/release controls, 35 tics/s, SFX, persistent saves/config)
-  - **Wallpaper Settings** (solid colors + PNG/JPEG/BMP scaling & caching via `stb_image`)
-  - **Time & Clock Settings**, **Hardware Info**, **Input Diagnostics**, and **About BrunOS** (with **Shortcuts** reference)
+  - **Theme Settings** (Dark, Light, Luna XP, Custom + RGB color picker & live miniature preview, plus solid colors & PNG/JPEG/BMP cover-crop wallpaper browser/cache via `stb_image`)
+  - **Control Panel** (central launcher for **Theme Settings**, **Date & Time Settings**, **Hardware Info**, **Input Diagnostics**, and **About BrunOS**)
+  - **Date & Time Settings**, **Hardware Info**, **Input Diagnostics**, and **About BrunOS** (with **Shortcuts** reference)
 
 ## Keyboard Shortcuts
 
@@ -81,7 +82,7 @@ sudo dnf install clang lld nasm xorriso mtools dosfstools parted util-linux qemu
 make                        # Build bootable ISO (build/brunos64.iso)
 make run                    # Boot in QEMU (KVM auto-detected, falls back to TCG)
 make debug                  # Boot in QEMU paused with GDB stub (-s -S)
-make test                   # Run the full 13-suite automated test harness
+make test                   # Run the full 17-suite automated test harness
 make add-music SONGS="path/to/song_or_folder"  # Copy songs to /disk/Music safely
 make grow-disk SIZE=2G      # Grow brunos64-disk.img (backs up old image first)
 make clean                  # Remove build/ artifacts and logs
@@ -120,7 +121,7 @@ sudo make usb-update DEVICE=/dev/sdX
 - **Graphics:** Linear framebuffer only (no GPU acceleration).
 - **Multicore:** Detects real logical CPU count via CPUID, but scheduling runs on a single core.
 - **Networking:** No Ethernet or Wi-Fi stack yet.
-- **Touchpads:** Hardened against broken/6-byte vendor packets; some laptops may still emit proprietary modes requiring vendor-specific absolute decoders. Use **Input Diagnostics** (boot entry or desktop right-click menu) to inspect raw PS/2 bytes.
+- **Touchpads:** Hardened against broken/6-byte vendor packets; some laptops may still emit proprietary modes requiring vendor-specific absolute decoders. Use **Input Diagnostics** (boot entry or **Control Panel**) to inspect raw PS/2 bytes.
 
 ## License & Third-Party Software
 

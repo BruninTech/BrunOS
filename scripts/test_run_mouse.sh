@@ -226,24 +226,30 @@ print("PASS: Double left-click on Calculator icon launched Calculator")
 alt_f4()
 assert wait_serial("[GUI] Memory check: wins=0"), "Calculator did not close cleanly"
 
-# 3. Right-click empty desktop (520, 360) -> verify context menu -> click Input Diagnostics (580, 467)
+# 3. Right-click empty desktop (520, 360) -> verify 2-item context menu -> Control Panel -> Input Diagnostics
 before_rc = screendump_img("before_rclick")
 click(520, 360, "right")
 time.sleep(0.25)
 rc_img = screendump_img("rclick_menu")
-rc_diff = diff_pixels(before_rc, rc_img, (520, 360, 724, 484))
+rc_diff = diff_pixels(before_rc, rc_img, (520, 360, 710, 424))
 assert rc_diff > 5000, f"Desktop context menu did not open on right-click (diff={rc_diff})"
-print(f"PASS: Right-click on empty desktop opened context menu (changed pixels={rc_diff})")
+print(f"PASS: Right-click on empty desktop opened 2-item context menu (changed pixels={rc_diff})")
 
-# Click item 3 (Input Diagnostics): y = 362 + 3*30 + 15 = 467
-click(580, 467, "left")
-assert wait_serial("'Input Diagnostics'"), "Clicking context menu item did not open Input Diagnostics"
+# Click item 1 (Control Panel): y = 362 + 1*30 + 15 = 407
+click(580, 407, "left")
+assert wait_serial("'Control Panel'"), "Clicking context menu item did not open Control Panel"
+time.sleep(0.3)
+# Click card 4 (Input Diagnostics) inside Control Panel: screen (513, 470)
+click(513, 470, "left")
+assert wait_serial("'Input Diagnostics'"), "Clicking Control Panel did not open Input Diagnostics"
 time.sleep(0.6)
 diag_img = screendump_img("inputdiag")
 diag_img.save(os.path.join(artifact_dir, "run_mouse_inputdiag.png"))
-print("PASS: Left-click opened Input Diagnostics from context menu")
+print("PASS: Left-click opened Control Panel -> Input Diagnostics")
 
-# 4. Close Input Diagnostics via Alt+F4 and verify exact zero leaks
+# 4. Close Input Diagnostics & Control Panel via Alt+F4 and verify exact zero leaks
+alt_f4()
+time.sleep(0.25)
 alt_f4()
 time.sleep(0.4)
 with open(ser_path, "r", errors="replace") as sf:

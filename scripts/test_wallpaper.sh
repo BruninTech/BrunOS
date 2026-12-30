@@ -238,18 +238,21 @@ sleep 0.15
 screendump_png build/p3_context_menu.ppm build/p3_context_menu.png
 
 click_at 660 316
-wait_for_log "'Wallpaper Settings'"
+wait_for_log "'Theme Settings'"
 sleep 0.25
+# Switch to Wallpaper tab (Theme Settings 600x460 centered at 212,135; client at 213,164)
+click_at 416 228
+sleep 0.2
 screendump_png build/p3_settings.ppm build/p3_settings.png
 
-# Forest Green swatch (row 1, col 0 -> client 52,149 -> screen 285,323)
-click_at 285 323
-# Apply Solid Color button (client 128,350 -> screen 361,524)
-click_at 361 524
+# Forest Green swatch (row 1, col 0 -> client 53,179 -> screen 266,343)
+click_at 266 343
+# Apply Solid Color button (client 129,380 -> screen 342,544)
+click_at 342 544
 wait_for_log "[GUI] Wallpaper set to solid color 0x14532d"
 
-# Close Wallpaper Settings (screen 780, 160)
-click_at 780 160
+# Close Theme Settings (screen 800, 149)
+click_at 800 149
 wait_for_log "[GUI] Memory check: wins=0"
 verify_zero_leaks
 cleanup
@@ -264,41 +267,43 @@ screendump_png build/p3_solid_reboot.ppm build/p3_solid_reboot.png
 right_click_at 600 300
 sleep 0.1
 click_at 660 316
-wait_for_log "'Wallpaper Settings'"
-sleep 0.25
+wait_for_log "'Theme Settings'"
+sleep 0.2
+click_at 416 228
+sleep 0.2
 
-# Row 0: a_bad.png (screen 583, 299) -> Apply Image (screen 635, 524)
-click_at 583 299
-click_at 635 524
+# Row 0: a_bad.png (screen 633, 319) -> Apply Image (screen 635, 544)
+click_at 633 319
+click_at 635 544
 sleep 0.3
 screendump_png build/p3_bad_img.ppm build/p3_bad_img.png
 
-# Row 1: b_huge.png (screen 583, 321) -> Apply Image (must reject safely)
-click_at 583 321
-click_at 635 524
+# Row 1: b_huge.png (screen 633, 341) -> Apply Image (must reject safely)
+click_at 633 341
+click_at 635 544
 sleep 0.3
 
-# Row 2: c_sample.bmp (screen 583, 343) -> Apply Image
-click_at 583 343
-click_at 635 524
+# Row 2: c_sample.bmp (screen 633, 363) -> Apply Image
+click_at 633 363
+click_at 635 544
 wait_for_log_count "[GUI] Wallpaper set to cached image" 1 25
 sleep 0.15
 
-# Row 3: d_sample.jpg (screen 583, 365) -> Apply Image
-click_at 583 365
-click_at 635 524
+# Row 3: d_sample.jpg (screen 633, 385) -> Apply Image
+click_at 633 385
+click_at 635 544
 wait_for_log_count "[GUI] Wallpaper set to cached image" 2 25
 sleep 0.15
 
 # Row 4: wall.png (5000x2813 16-bit PNG, ~44 MiB) -> Apply Image
 echo "Decoding & scaling 44 MiB 5000x2813 wall.png..."
-click_at 583 387
-click_at 635 524
+click_at 633 407
+click_at 635 544
 wait_for_log_count "[GUI] Wallpaper set to cached image" 3 60
 sleep 0.3
 
-# Close Wallpaper Settings & verify exact zero leaks
-click_at 780 160
+# Close Theme Settings & verify exact zero leaks
+click_at 800 149
 wait_for_log "[GUI] Memory check: wins=0"
 verify_zero_leaks
 sleep 0.15
