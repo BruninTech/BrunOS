@@ -168,6 +168,13 @@ static int32_t g_ctx_x = 0;
 static int32_t g_ctx_y = 0;
 static int32_t g_ctx_hover = -1;
 
+#define CAL_W 284
+#define CAL_H 300
+static bool g_cal_open = false;
+static int32_t g_cal_year = 2026;
+static int32_t g_cal_month = 1;
+static int32_t g_cal_hover = 0; /* 1=prev, 2=next, 3=settings */
+
 static struct gui_window g_wins[GUI_MAX_WINDOWS];
 static uint32_t g_zorder[GUI_MAX_WINDOWS]; /* indices into g_wins, 0=bottom */
 static uint32_t g_zcount = 0;
@@ -1230,6 +1237,156 @@ static void bb_draw_cursor(struct g_rect clip) {
     }
 }
 
+static struct g_rect cal_popup_rect(void) {
+    return (struct g_rect){ g_sw - CAL_W - 4, g_sh - TASKBAR_H - CAL_H - 2, CAL_W, CAL_H };
+}
+
+static struct g_rect cal_prev_btn_rect(struct g_rect cr) {
+    return (struct g_rect){ cr.x + 12, cr.y + 62, 28, 24 };
+}
+
+static struct g_rect cal_next_btn_rect(struct g_rect cr) {
+    return (struct g_rect){ cr.x + cr.w - 40, cr.y + 62, 28, 24 };
+}
+
+static struct g_rect cal_settings_btn_rect(struct g_rect cr) {
+    return (struct g_rect){ cr.x + 14, cr.y + cr.h - 38, cr.w - 28, 28 };
+}
+
+static bool cal_is_leap(int32_t y) {
+    return ((y % 4 == 0) && (y % 100 != 0)) || (y % 400 == 0);
+}
+
+static int32_t cal_days_in_month(int32_t y, int32_t m) {
+    static const int32_t d[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    if (m < 1 || m > 12) return 30;
+    if (m == 2 && cal_is_leap(y)) return 29;
+    return d[m - 1];
+}
+
+/* Sakamoto algorithm: 0=Sunday .. 6=Saturday */
+static int32_t cal_day_of_week(int32_t y, int32_t m, int32_t d) {
+    static const int32_t t[12] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
+    if (m < 3) y -= 1;
+    int32_t w = (y + y / 4 - y / 100 + y / 400 + t[m - 1] + d) % 7;
+    return (w < 0) ? (w + 7) : w;
+}
+
+static void bb_draw_calendar_popup(struct g_rect clip) {
+    if (!g_cal_open) return;
+    struct g_rect cr = cal_popup_rect();
+    struct g_rect cv;
+    if (!rect_intersect(cr, clip, &cv)) return;
+
+    static const char *const wdays[7] = {
+        "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"
+    };
+    static const char *const months[12] = {
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December"
+    };
+
+    struct brunos_time_info ti;
+    rtc_get_info(&ti);
+
+    uint32_t bg = g_theme.menu_bg;
+    uint32_t hdr = g_theme.taskbar_bg;
+    uint32_t bdr = g_theme.border_active;
+    uint32_t fg = g_theme.menu_text;
+    uint32_t muted = g_theme.menu_muted;
+    uint32_t hdr_fg = theme_contrast_k(hdr);
+    uint32_t hdr_sub = theme_blend_k(hdr, hdr_fg, 78u);
+
+    bb_fill_rect(cr, bg, clip);
+    bb_fill_rect((struct g_rect){ cr.x, cr.y, cr.w, 1 }, bdr, clip);
+    bb_fill_rect((struct g_rect){ cr.x, cr.y + cr.h - 1, cr.w, 1 }, bdr, clip);
+    bb_fill_rect((struct g_rect){ cr.x, cr.y, 1, cr.h }, bdr, clip);
+    bb_fill_rect((struct g_rect){ cr.x + cr.w - 1, cr.y, 1, cr.h }, bdr, clip);
+
+    /* Header: live time + timezone + full spelled-out date */
+    bb_fill_rect((struct g_rect){ cr.x + 1, cr.y + 1, cr.w - 2, 54 }, hdr, clip);
+    bb_fill_rect((struct g_rect){ cr.x + 1, cr.y + 54, cr.w - 2, 1 }, bdr, clip);
+
+    int32_t tz_mag = (ti.tz_offset_min < 0) ? -ti.tz_offset_min : ti.tz_offset_min;
+    char tline[48];
+    ksnprintf(tline, sizeof(tline), "%02u:%02u:%02u  UTC%c%02d:%02d",
+              ti.hour, ti.minute, ti.second,
+              (ti.tz_offset_min < 0) ? '-' : '+',
+              tz_mag / 60, tz_mag % 60);
+    bb_draw_text(cr.x + 12, cr.y + 10, tline, hdr_fg, clip);
+
+    int32_t dow = cal_day_of_week((int32_t)ti.year, (int32_t)ti.month, (int32_t)ti.day);
+    int32_t mo_idx = (ti.month >= 1 && ti.month <= 12) ? ((int32_t)ti.month - 1) : 0;
+    char dline[64];
+    ksnprintf(dline, sizeof(dline), "%s, %s %u, %u",
+              wdays[dow], months[mo_idx], ti.day, ti.year);
+    struct g_rect dclip = { cr.x + 10, cr.y + 28, cr.w - 20, 22 };
+    struct g_rect dc;
+    if (rect_intersect(dclip, clip, &dc)) {
+        bb_draw_text(cr.x + 12, cr.y + 31, dline, hdr_sub, dc);
+    }
+
+    /* Month navigation */
+    struct g_rect pb = cal_prev_btn_rect(cr);
+    struct g_rect nb = cal_next_btn_rect(cr);
+    uint32_t pb_bg = (g_cal_hover == 1) ? g_theme.menu_hover : g_theme.btn_bg;
+    uint32_t nb_bg = (g_cal_hover == 2) ? g_theme.menu_hover : g_theme.btn_bg;
+    bb_fill_rect(pb, pb_bg, clip);
+    bb_draw_text(pb.x + 10, pb.y + 4, "<", theme_contrast_k(pb_bg), clip);
+    bb_fill_rect(nb, nb_bg, clip);
+    bb_draw_text(nb.x + 10, nb.y + 4, ">", theme_contrast_k(nb_bg), clip);
+
+    int32_t vmo = (g_cal_month >= 1 && g_cal_month <= 12) ? (g_cal_month - 1) : 0;
+    char mtitle[32];
+    ksnprintf(mtitle, sizeof(mtitle), "%s %d", months[vmo], g_cal_year);
+    int32_t mw = (int32_t)strlen(mtitle) * FONT_WIDTH;
+    bb_draw_text(cr.x + (cr.w - mw) / 2, cr.y + 66, mtitle, fg, clip);
+
+    /* Weekday headers */
+    static const char *const hdrs[7] = { "Su", "Mo", "Tu", "We", "Th", "Fr", "Sa" };
+    int32_t grid_x = cr.x + 14;
+    int32_t cell_w = 36;
+    int32_t cell_h = 24;
+    for (int i = 0; i < 7; i++) {
+        bb_draw_text(grid_x + i * cell_w + 10, cr.y + 92, hdrs[i], muted, clip);
+    }
+
+    /* Day grid (6x7) */
+    int32_t first_dow = cal_day_of_week(g_cal_year, g_cal_month, 1);
+    int32_t dim = cal_days_in_month(g_cal_year, g_cal_month);
+    for (int32_t d = 1; d <= dim; d++) {
+        int32_t pos = first_dow + (d - 1);
+        int32_t r = pos / 7;
+        int32_t c = pos % 7;
+        struct g_rect cell = { grid_x + c * cell_w, cr.y + 112 + r * cell_h, cell_w - 2, cell_h - 2 };
+        bool today = (g_cal_year == (int32_t)ti.year &&
+                      g_cal_month == (int32_t)ti.month &&
+                      d == (int32_t)ti.day);
+        uint32_t dfg = fg;
+        if (today) {
+            bb_fill_rect(cell, g_theme.accent, clip);
+            dfg = theme_contrast_k(g_theme.accent);
+        }
+        char dbuf[4];
+        ksnprintf(dbuf, sizeof(dbuf), "%2d", d);
+        bb_draw_text(cell.x + 9, cell.y + 3, dbuf, dfg, clip);
+    }
+
+    /* Divider + Date & Time Settings button */
+    bb_fill_rect((struct g_rect){ cr.x + 12, cr.y + cr.h - 46, cr.w - 24, 1 },
+                 theme_blend_k(bg, fg, 18u), clip);
+    struct g_rect sb = cal_settings_btn_rect(cr);
+    uint32_t sb_bg = (g_cal_hover == 3) ? g_theme.menu_hover : g_theme.btn_bg;
+    bb_fill_rect(sb, sb_bg, clip);
+    bb_fill_rect((struct g_rect){ sb.x, sb.y, sb.w, 1 }, bdr, clip);
+    bb_fill_rect((struct g_rect){ sb.x, sb.y + sb.h - 1, sb.w, 1 }, bdr, clip);
+    bb_fill_rect((struct g_rect){ sb.x, sb.y, 1, sb.h }, bdr, clip);
+    bb_fill_rect((struct g_rect){ sb.x + sb.w - 1, sb.y, 1, sb.h }, bdr, clip);
+    const char *slbl = "Date & Time Settings";
+    int32_t slw = (int32_t)strlen(slbl) * FONT_WIDTH;
+    bb_draw_text(sb.x + (sb.w - slw) / 2, sb.y + 6, slbl, theme_contrast_k(sb_bg), clip);
+}
+
 static void compose_rect_locked(struct g_rect clip) {
     bb_draw_desktop(clip);
     for (uint32_t i = 0; i < g_zcount; i++) {
@@ -1241,6 +1398,7 @@ static void compose_rect_locked(struct g_rect clip) {
     bb_draw_taskbar(clip);
     bb_draw_start_menu(clip);
     bb_draw_ctx_menu(clip);
+    bb_draw_calendar_popup(clip);
     bb_draw_alt_tab_overlay(clip);
     bb_draw_cursor(clip);
 }
@@ -1571,6 +1729,8 @@ void gui_init(void) {
     g_last_clock_key = UINT64_MAX;
     g_ctx_open = false;
     g_ctx_hover = -1;
+    g_cal_open = false;
+    g_cal_hover = 0;
     g_disk_mounted = vfs_disk_mounted();
 
     gui_load_saved_theme();
@@ -1988,6 +2148,33 @@ static void handle_mouse_click_locked(int32_t mx, int32_t my, uint8_t btns,
         }
     }
 
+    /* 0b. Calendar popup */
+    if (g_cal_open) {
+        struct g_rect cr = cal_popup_rect();
+        if (point_in_rect(mx, my, cr)) {
+            if (point_in_rect(mx, my, cal_prev_btn_rect(cr))) {
+                g_cal_month--;
+                if (g_cal_month < 1) { g_cal_month = 12; g_cal_year--; }
+                damage_rect_locked(cr);
+            } else if (point_in_rect(mx, my, cal_next_btn_rect(cr))) {
+                g_cal_month++;
+                if (g_cal_month > 12) { g_cal_month = 1; g_cal_year++; }
+                damage_rect_locked(cr);
+            } else if (point_in_rect(mx, my, cal_settings_btn_rect(cr))) {
+                g_cal_open = false;
+                g_cal_hover = 0;
+                damage_rect_locked(cr);
+                *out_menu_action = 101; /* open Date & Time Settings */
+            }
+            return;
+        }
+        if (!point_in_rect(mx, my, clock_rect())) {
+            g_cal_open = false;
+            g_cal_hover = 0;
+            damage_rect_locked(cr);
+        }
+    }
+
     /* 1. Start Menu popup */
     if (g_start_open) {
         struct g_rect mr = start_menu_rect();
@@ -2011,6 +2198,11 @@ static void handle_mouse_click_locked(int32_t mx, int32_t my, uint8_t btns,
     /* 2. Taskbar */
     if (my >= g_sh - TASKBAR_H) {
         if (point_in_rect(mx, my, start_btn_rect())) {
+            if (g_cal_open) {
+                g_cal_open = false;
+                g_cal_hover = 0;
+                damage_rect_locked(cal_popup_rect());
+            }
             g_start_open = !g_start_open;
             damage_rect_locked(start_menu_rect());
             damage_rect_locked(start_btn_rect());
@@ -2022,7 +2214,31 @@ static void handle_mouse_click_locked(int32_t mx, int32_t my, uint8_t btns,
             return;
         }
         if (point_in_rect(mx, my, clock_rect())) {
-            *out_menu_action = 101; /* open Time & Date Settings */
+            if (g_cal_open) {
+                g_cal_open = false;
+                g_cal_hover = 0;
+                damage_rect_locked(cal_popup_rect());
+            } else {
+                struct brunos_time_info ti;
+                rtc_get_info(&ti);
+                g_cal_year = (int32_t)ti.year;
+                g_cal_month = (int32_t)ti.month;
+                g_cal_hover = 0;
+                g_cal_open = true;
+                if (g_start_open) {
+                    g_start_open = false;
+                    g_menu_hover = -1;
+                    damage_rect_locked(start_menu_rect());
+                    damage_rect_locked(start_btn_rect());
+                }
+                if (g_ctx_open) {
+                    g_ctx_open = false;
+                    g_ctx_hover = -1;
+                    damage_rect_locked(ctx_menu_rect());
+                }
+                damage_rect_locked(cal_popup_rect());
+            }
+            kprintf("[GUI] Calendar popup %s\n", g_cal_open ? "opened" : "closed");
             return;
         }
 
@@ -2232,6 +2448,17 @@ void gui_step(void) {
                     damage_rect_locked(cmr);
                 }
             }
+            if (g_cal_open) {
+                struct g_rect calr = cal_popup_rect();
+                int32_t nh = 0;
+                if (point_in_rect(mev.x, mev.y, cal_prev_btn_rect(calr))) nh = 1;
+                else if (point_in_rect(mev.x, mev.y, cal_next_btn_rect(calr))) nh = 2;
+                else if (point_in_rect(mev.x, mev.y, cal_settings_btn_rect(calr))) nh = 3;
+                if (nh != g_cal_hover) {
+                    g_cal_hover = nh;
+                    damage_rect_locked(calr);
+                }
+            }
             if (g_start_open) {
                 struct g_rect mr = start_menu_rect();
                 int32_t nh = -1;
@@ -2321,6 +2548,11 @@ void gui_step(void) {
                 if ((mev.changed & MOUSE_BTN_RIGHT) && (mev.buttons & MOUSE_BTN_RIGHT) &&
                     !hit_any_win && mev.y < g_sh - TASKBAR_H && !g_start_open) {
                     if (g_ctx_open) damage_rect_locked(ctx_menu_rect());
+                    if (g_cal_open) {
+                        g_cal_open = false;
+                        g_cal_hover = 0;
+                        damage_rect_locked(cal_popup_rect());
+                    }
                     g_ctx_x = mev.x;
                     g_ctx_y = mev.y;
                     if (g_ctx_x + CTX_MENU_W > g_sw) g_ctx_x = g_sw - CTX_MENU_W - 2;
@@ -2368,6 +2600,11 @@ void gui_step(void) {
                         g_ctx_open = false;
                         g_ctx_hover = -1;
                     }
+                    if (g_cal_open) {
+                        damage_rect_locked(cal_popup_rect());
+                        g_cal_open = false;
+                        g_cal_hover = 0;
+                    }
                     g_start_open = !g_start_open;
                     g_menu_hover = -1;
                     damage_rect_locked(start_menu_rect());
@@ -2384,7 +2621,7 @@ void gui_step(void) {
             g_super_tainted = true;
         }
 
-        /* Esc closes open context/Start menu before reaching focused app. */
+        /* Esc closes open context/Start/Calendar menu before reaching focused app. */
         if (kev.pressed && kev.keycode == KEY_ESC && !g_alt_tab_active) {
             bool closed_menu = false;
             uint64_t irq = spin_lock_irqsave(&g_gui_lock);
@@ -2392,6 +2629,11 @@ void gui_step(void) {
                 damage_rect_locked(ctx_menu_rect());
                 g_ctx_open = false;
                 g_ctx_hover = -1;
+                closed_menu = true;
+            } else if (g_cal_open) {
+                damage_rect_locked(cal_popup_rect());
+                g_cal_open = false;
+                g_cal_hover = 0;
                 closed_menu = true;
             } else if (g_start_open) {
                 damage_rect_locked(start_menu_rect());
@@ -2419,7 +2661,18 @@ void gui_step(void) {
                         g_ctx_open = false;
                         g_ctx_hover = -1;
                     }
-                    if (g_start_open) {
+                    if (g_cal_open) {
+                struct g_rect calr = cal_popup_rect();
+                int32_t nh = 0;
+                if (point_in_rect(mev.x, mev.y, cal_prev_btn_rect(calr))) nh = 1;
+                else if (point_in_rect(mev.x, mev.y, cal_next_btn_rect(calr))) nh = 2;
+                else if (point_in_rect(mev.x, mev.y, cal_settings_btn_rect(calr))) nh = 3;
+                if (nh != g_cal_hover) {
+                    g_cal_hover = nh;
+                    damage_rect_locked(calr);
+                }
+            }
+            if (g_start_open) {
                         damage_rect_locked(start_menu_rect());
                         damage_rect_locked(start_btn_rect());
                         g_start_open = false;
@@ -2544,6 +2797,17 @@ void gui_step(void) {
                 g_ctx_open = false;
                 g_ctx_hover = -1;
             }
+            if (g_cal_open) {
+                struct g_rect calr = cal_popup_rect();
+                int32_t nh = 0;
+                if (point_in_rect(mev.x, mev.y, cal_prev_btn_rect(calr))) nh = 1;
+                else if (point_in_rect(mev.x, mev.y, cal_next_btn_rect(calr))) nh = 2;
+                else if (point_in_rect(mev.x, mev.y, cal_settings_btn_rect(calr))) nh = 3;
+                if (nh != g_cal_hover) {
+                    g_cal_hover = nh;
+                    damage_rect_locked(calr);
+                }
+            }
             if (g_start_open) {
                 damage_rect_locked(start_menu_rect());
                 damage_rect_locked(start_btn_rect());
@@ -2611,6 +2875,9 @@ void gui_step(void) {
         if (clock_key != g_last_clock_key) {
             g_last_clock_key = clock_key;
             damage_rect_locked(clock_rect());
+            if (g_cal_open) {
+                damage_rect_locked(cal_popup_rect());
+            }
         }
         for (uint32_t i = 0; i < GUI_MAX_WINDOWS; i++) {
             struct gui_window *w = &g_wins[i];
@@ -2707,6 +2974,8 @@ void gui_suspend(void) {
     g_start_open = false;
     g_ctx_open = false;
     g_ctx_hover = -1;
+    g_cal_open = false;
+    g_cal_hover = 0;
     g_dragging = false;
     g_mouse_win_id = 0;
     g_alt_tab_active = false;
