@@ -1,6 +1,7 @@
 #include <brunos/fs.h>
 #include <brunos/gui.h>
 #include <brunos/input.h>
+#include <brunos/theme.h>
 #include <brunos/time.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -11,19 +12,21 @@
 #define WIN_W       440
 #define WIN_H       340
 
-#define COL_BG      0x001E293Bu
-#define COL_HEADER  0x000078D7u
-#define COL_ACCENT  0x0038BDF8u
-#define COL_CARD    0x000F172Au
-#define COL_BORDER  0x00334155u
-#define COL_BTN     0x00263549u
-#define COL_BTN_SEL 0x000078D7u
+static struct brunos_theme g_theme;
+
+#define COL_BG      (g_theme.win_bg)
+#define COL_HEADER  (g_theme.title_active)
+#define COL_ACCENT  (g_theme.accent)
+#define COL_CARD    (g_theme.panel_bg)
+#define COL_BORDER  (g_theme.border_inactive)
+#define COL_BTN     (g_theme.btn_bg)
+#define COL_BTN_SEL (g_theme.accent)
 #define COL_SAVE    0x0016A34Au
-#define COL_WHITE   0x00FFFFFFu
-#define COL_FG      0x00E5E7EBu
-#define COL_MUTED   0x0094A3B8u
-#define COL_OK      0x004ADE80u
-#define COL_WARN    0x00FBBF24u
+#define COL_WHITE   (g_theme.text_primary)
+#define COL_FG      (g_theme.text_primary)
+#define COL_MUTED   (g_theme.text_muted)
+#define COL_OK      (theme_luma(g_theme.panel_bg) >= 145u ? 0x0015803Du : 0x004ADE80u)
+#define COL_WARN    (theme_luma(g_theme.win_bg) >= 145u ? 0x00B45309u : 0x00FBBF24u)
 
 #define CFG_PATH    "/disk/System/time.cfg"
 
@@ -32,7 +35,7 @@ static int32_t g_tz_min = TIME_TZ_DEFAULT;
 static uint32_t g_rtc_local = 0;
 static bool g_has_disk = false;
 static char g_status[64] = "";
-static uint32_t g_status_col = COL_MUTED;
+static uint32_t g_status_col = 0x0094A3B8u;
 
 static int pt_in(int32_t px, int32_t py, int32_t x, int32_t y, int32_t w, int32_t h) {
     return px >= x && px < x + w && py >= y && py < y + h;
@@ -46,7 +49,7 @@ static void draw_btn(int32_t x, int32_t y, int32_t w, int32_t h,
     }
     int32_t tx = x + (w - (int32_t)strlen(lbl) * FONT_WIDTH) / 2;
     int32_t ty = y + (h - FONT_HEIGHT) / 2;
-    gfx_draw_text(&g_win, tx, ty, lbl, COL_WHITE, bg);
+    gfx_draw_text(&g_win, tx, ty, lbl, theme_contrast_text(bg), bg);
 }
 
 static void format_tz(int32_t tz_min, char *out, size_t sz) {
@@ -57,6 +60,8 @@ static void format_tz(int32_t tz_min, char *out, size_t sz) {
 }
 
 static void render(void) {
+    (void)theme_get(&g_theme);
+    g_status_col = COL_MUTED;
     struct brunos_time_info ti;
     (void)time_get(&ti);
 
@@ -64,8 +69,9 @@ static void render(void) {
     gfx_fill_rect(&g_win, 0, 0, WIN_W, WIN_H, COL_BG);
     gfx_fill_rect(&g_win, 0, 0, WIN_W, 52, COL_HEADER);
     gfx_fill_rect(&g_win, 0, 50, WIN_W, 2, COL_ACCENT);
-    gfx_draw_text(&g_win, 18, 10, "Time & Date Settings", COL_WHITE, COL_HEADER);
-    gfx_draw_text(&g_win, 18, 30, "Timezone & Hardware Clock (UTC / Local)", 0x00E1F5FEu, COL_HEADER);
+    gfx_draw_text(&g_win, 18, 10, "Time & Date Settings", g_theme.title_text, COL_HEADER);
+    gfx_draw_text(&g_win, 18, 30, "Timezone & Hardware Clock (UTC / Local)",
+                  theme_blend(COL_HEADER, g_theme.title_text, 85u), COL_HEADER);
 
     /* Live clock card */
     gfx_fill_rect(&g_win, 18, 66, WIN_W - 36, 70, COL_CARD);
@@ -156,6 +162,8 @@ static void apply_and_save(void) {
 }
 
 int main(void) {
+    (void)theme_get(&g_theme);
+    g_status_col = COL_MUTED;
     struct brunos_time_info ti;
     if (time_get(&ti) == 0) {
         g_tz_min = ti.tz_offset_min;
@@ -227,6 +235,11 @@ int main(void) {
             }
         }
 
+        struct brunos_theme nt;
+        if (theme_get(&nt) == 0 && nt.generation != g_theme.generation) {
+            g_theme = nt;
+            dirty = true;
+        }
         if (time_get(&ti) == 0 && ti.second != last_sec) {
             last_sec = ti.second;
             dirty = true;

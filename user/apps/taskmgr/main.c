@@ -2,6 +2,7 @@
 #include <brunos/input.h>
 #include <brunos/proc.h>
 #include <brunos/syscall.h>
+#include <brunos/theme.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -16,35 +17,37 @@
 #define WAIT_TIMEOUT_MS 80u
 #define SPARK_LEN       40
 
-/* Flat Windows 8.1-inspired palette matching inputdiag / about */
-#define BG              0x000B1220u
-#define HEADER          0x000078D7u
-#define ACCENT          0x0038BDF8u
-#define CARD            0x00162032u
-#define ROW_ALT         0x001E293Bu
-#define ROW_SEL         0x000E4A8Au
-#define ROW_SEL_BORDER  0x0038BDF8u
-#define BORDER          0x00334155u
-#define WHITE           0x00FFFFFFu
-#define FG              0x00E5E7EBu
-#define MUTED           0x0094A3B8u
-#define OK_COL          0x004ADE80u
-#define WARN_COL        0x00FBBF24u
-#define ERR_COL         0x00F87171u
-#define BTN_BG          0x00263549u
-#define BTN_DIM_BG      0x001A2434u
-#define BTN_DIM_FG      0x0064748Bu
+static struct brunos_theme g_theme;
+
+/* Theme-adaptive Task Manager palette */
+#define BG              (g_theme.win_bg)
+#define HEADER          (g_theme.title_active)
+#define ACCENT          (g_theme.accent)
+#define CARD            (g_theme.panel_bg)
+#define ROW_ALT         (theme_blend(g_theme.panel_bg, g_theme.text_primary, 7u))
+#define ROW_SEL         (g_theme.accent)
+#define ROW_SEL_BORDER  (g_theme.border_active)
+#define BORDER          (g_theme.border_inactive)
+#define WHITE           (g_theme.title_text)
+#define FG              (g_theme.text_primary)
+#define MUTED           (g_theme.text_muted)
+#define OK_COL          (theme_luma(g_theme.panel_bg) >= 145u ? 0x0015803Du : 0x004ADE80u)
+#define WARN_COL        (theme_luma(g_theme.panel_bg) >= 145u ? 0x00B45309u : 0x00FBBF24u)
+#define ERR_COL         (theme_luma(g_theme.panel_bg) >= 145u ? 0x00B91C1Cu : 0x00F87171u)
+#define BTN_BG          (g_theme.btn_bg)
+#define BTN_DIM_BG      (theme_blend(g_theme.win_bg, g_theme.panel_bg, 50u))
+#define BTN_DIM_FG      (g_theme.text_muted)
 #define BTN_RED         0x00B91C1Cu
 #define BTN_RED_BORDER  0x00EF4444u
-#define BAR_BG          0x000B1220u
-#define GRID_COL        0x00223047u
-#define SPARK_FILL      0x00155E75u
-#define SPARK_LINE      0x0038BDF8u
-#define SCROLL_TRACK    0x00111927u
-#define SCROLL_THUMB    0x00475569u
-#define TYPE_USER_COL   0x0038BDF8u
-#define TYPE_KERN_COL   0x00FBBF24u
-#define TYPE_IDLE_COL   0x0064748Bu
+#define BAR_BG          (theme_blend(g_theme.panel_bg, g_theme.text_primary, 12u))
+#define GRID_COL        (theme_blend(g_theme.panel_bg, g_theme.text_primary, 16u))
+#define SPARK_FILL      (theme_blend(g_theme.panel_bg, g_theme.accent, 28u))
+#define SPARK_LINE      (g_theme.accent)
+#define SCROLL_TRACK    (theme_blend(g_theme.panel_bg, g_theme.win_bg, 50u))
+#define SCROLL_THUMB    (g_theme.border_inactive)
+#define TYPE_USER_COL   (g_theme.accent)
+#define TYPE_KERN_COL   (theme_luma(g_theme.panel_bg) >= 145u ? 0x00B45309u : 0x00FBBF24u)
+#define TYPE_IDLE_COL   (g_theme.text_muted)
 
 /* Layout geometry */
 #define HDR_H           38
@@ -115,7 +118,7 @@ static int g_selected_idx = -1;
 static int g_scroll_off = 0;
 
 static char g_status[64] = "Ready";
-static uint32_t g_status_col = FG;
+static uint32_t g_status_col = 0x00E5E7EBu;
 
 static int proc_rank(uint32_t flags) {
     if (flags & PROC_FLAG_IDLE) return 2;
@@ -760,6 +763,7 @@ static int handle_key_down(uint32_t keycode) {
 }
 
 int main(void) {
+    (void)theme_get(&g_theme);
     struct win_info win;
     if (win_create(WIN_X, WIN_Y, WIN_W, WIN_H, "Task Manager", &win) < 0) {
         return 1;
@@ -791,6 +795,11 @@ int main(void) {
             }
         }
 
+        struct brunos_theme nt;
+        if (theme_get(&nt) == 0 && nt.generation != g_theme.generation) {
+            g_theme = nt;
+            need_redraw = 1;
+        }
         uint64_t now = sys_uptime_ms();
         if (now < g_last_refresh_ms || (now - g_last_refresh_ms) >= REFRESH_MS) {
             refresh_snapshot(1);

@@ -10,6 +10,7 @@
 #include "brunos/input_diag.h"
 #include "brunos/proc.h"
 #include "brunos/sysinfo.h"
+#include "brunos/theme.h"
 #include "brunos/time.h"
 
 #define SYS_EXIT      0
@@ -50,6 +51,7 @@
 #define SYS_HWINFO        35
 #define SYS_INPUT_DIAG    36
 #define SYS_PROC_LIST     37
+#define SYS_THEME_CTL     38
 
 #define BRUNOS_ENOENT       2
 #define BRUNOS_ENOEXEC      8
@@ -257,6 +259,10 @@ static inline int64_t sys_input_diag(struct brunos_input_diag *out, int reset) {
 
 static inline int64_t sys_proc_list(struct brunos_proc_snapshot *out) {
     return syscall1(SYS_PROC_LIST, (uint64_t)(uintptr_t)out);
+}
+
+static inline int64_t sys_theme_ctl(uint32_t op, struct brunos_theme *theme) {
+    return syscall2(SYS_THEME_CTL, (uint64_t)op, (uint64_t)(uintptr_t)theme);
 }
 
 #endif

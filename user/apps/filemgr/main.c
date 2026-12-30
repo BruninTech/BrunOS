@@ -1,6 +1,7 @@
 #include <brunos/fs.h>
 #include <brunos/gui.h>
 #include <brunos/syscall.h>
+#include <brunos/theme.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -19,17 +20,19 @@
 #define PROMPT_VIS  31
 #define BLINK_MS    500ULL
 
-#define BG          0x001E293Bu
-#define TOOLBAR     0x000F172Au
-#define CARD        0x00111827u
-#define BORDER      0x00334155u
-#define SEL_BG      0x000078D7u
-#define ACCENT      0x0038BDF8u
-#define BTN_BG      0x00263549u
+static struct brunos_theme g_theme;
+
+#define BG          (g_theme.win_bg)
+#define TOOLBAR     (g_theme.panel_bg)
+#define CARD        (g_theme.panel_bg)
+#define BORDER      (g_theme.border_inactive)
+#define SEL_BG      (g_theme.accent)
+#define ACCENT      (g_theme.accent)
+#define BTN_BG      (g_theme.btn_bg)
 #define DANGER_BG   0x00991B1Bu
-#define WHITE       0x00FFFFFFu
-#define FG          0x00E5E7EBu
-#define MUTED       0x0094A3B8u
+#define WHITE       (g_theme.btn_text)
+#define FG          (g_theme.text_primary)
+#define MUTED       (g_theme.text_muted)
 
 struct fm_entry {
     char name[VFS_NAME_MAX];
@@ -313,6 +316,7 @@ static void submit_prompt(void) {
 }
 
 int main(void) {
+    (void)theme_get(&g_theme);
     if (win_create(200, 100, WIN_W, WIN_H, "File Manager", &g_win) < 0) {
         return 1;
     }
@@ -338,6 +342,11 @@ int main(void) {
         if (ev.type == WIN_EV_CLOSE) {
             break;
         } else if (ev.type == WIN_EV_FOCUS_IN) {
+            struct brunos_theme nt;
+            if (theme_get(&nt) == 0 && nt.generation != g_theme.generation) {
+                g_theme = nt;
+                render();
+            }
             g_focused = true;
             blink_reset();
             if (g_pmode != PM_NONE) render();

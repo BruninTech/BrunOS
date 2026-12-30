@@ -1,6 +1,7 @@
 #include <brunos/fs.h>
 #include <brunos/gui.h>
 #include <brunos/syscall.h>
+#include <brunos/theme.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -21,17 +22,19 @@
 #define PROMPT_VIS  41
 #define BLINK_MS    500ULL
 
-#define BG          0x001E293Bu
-#define TOOLBAR     0x000F172Au
-#define EDITOR_BG   0x00111827u
-#define BORDER      0x00334155u
-#define ACCENT      0x0038BDF8u
-#define BTN_BG      0x00263549u
-#define SAVE_BG     0x000078D7u
+static struct brunos_theme g_theme;
+
+#define BG          (g_theme.win_bg)
+#define TOOLBAR     (g_theme.panel_bg)
+#define EDITOR_BG   (g_theme.panel_bg)
+#define BORDER      (g_theme.border_inactive)
+#define ACCENT      (g_theme.accent)
+#define BTN_BG      (g_theme.btn_bg)
+#define SAVE_BG     (g_theme.title_active)
 #define WARN_BG     0x007C2D12u
-#define WHITE       0x00FFFFFFu
-#define FG          0x00E5E7EBu
-#define MUTED       0x0094A3B8u
+#define WHITE       (g_theme.btn_text)
+#define FG          (g_theme.text_primary)
+#define MUTED       (g_theme.text_muted)
 
 enum ui_mode { MODE_EDIT = 0, MODE_OPEN_PROMPT = 1, MODE_SAVE_PROMPT = 2, MODE_UNSAVED = 3 };
 enum pending_act { ACT_NONE = 0, ACT_NEW = 1, ACT_OPEN = 2, ACT_CLOSE = 3 };
@@ -369,6 +372,7 @@ static bool request_action(enum pending_act act) {
 }
 
 int main(int argc, char **argv) {
+    (void)theme_get(&g_theme);
     if (win_create(240, 80, WIN_W, WIN_H, "Text Editor", &g_win) < 0) {
         return 1;
     }
@@ -397,6 +401,11 @@ int main(int argc, char **argv) {
         if (r < 0) break;
         if (r == 0) {
             bool vis = compute_blink_vis();
+            struct brunos_theme nt;
+            if (theme_get(&nt) == 0 && nt.generation != g_theme.generation) {
+                g_theme = nt;
+                render();
+            }
             if (vis != g_cursor_vis) {
                 g_cursor_vis = vis;
                 if (g_mode == MODE_EDIT || g_mode == MODE_OPEN_PROMPT || g_mode == MODE_SAVE_PROMPT) {

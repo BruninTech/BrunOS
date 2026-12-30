@@ -1,6 +1,7 @@
 #include <brunos/gui.h>
 #include <brunos/hwinfo.h>
 #include <brunos/input.h>
+#include <brunos/theme.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -11,18 +12,22 @@
 #define WIN_H       460
 #define PCI_ROWS    11
 
-#define COL_BG      0x00111827u
-#define COL_HEADER  0x000078D7u
-#define COL_ACCENT  0x0038BDF8u
-#define COL_CARD    0x001E293Bu
-#define COL_ROW_ALT 0x00162032u
-#define COL_BORDER  0x00334155u
-#define COL_WHITE   0x00FFFFFFu
-#define COL_FG      0x00E5E7EBu
-#define COL_MUTED   0x0094A3B8u
-#define COL_OK      0x004ADE80u
-#define COL_WARN    0x00FBBF24u
-#define COL_BTN     0x00263549u
+static struct brunos_theme g_theme;
+
+#define COL_BG      (g_theme.win_bg)
+#define COL_HEADER  (g_theme.title_active)
+#define COL_ACCENT  (g_theme.accent)
+#define COL_CARD    (g_theme.panel_bg)
+#define COL_ROW_ALT (theme_blend(g_theme.panel_bg, g_theme.text_primary, 7u))
+#define COL_BORDER  (g_theme.border_inactive)
+#define COL_WHITE   (g_theme.text_primary)
+#define COL_HDR_FG  (g_theme.title_text)
+#define COL_FG      (g_theme.text_primary)
+#define COL_MUTED   (g_theme.text_muted)
+#define COL_OK      (theme_luma(g_theme.panel_bg) >= 145u ? 0x0015803Du : 0x004ADE80u)
+#define COL_WARN    (theme_luma(g_theme.panel_bg) >= 145u ? 0x00B45309u : 0x00FBBF24u)
+#define COL_BTN     (g_theme.btn_bg)
+#define COL_BTN_FG  (g_theme.btn_text)
 
 static struct win_info g_win;
 static struct brunos_hwinfo g_hw;
@@ -37,10 +42,10 @@ static void render(void) {
     gfx_fill_rect(&g_win, 0, 0, WIN_W, WIN_H, COL_BG);
     gfx_fill_rect(&g_win, 0, 0, WIN_W, 48, COL_HEADER);
     gfx_fill_rect(&g_win, 0, 46, WIN_W, 2, COL_ACCENT);
-    gfx_draw_text(&g_win, 16, 8,  "BrunOS - Hardware Info", COL_WHITE, COL_HEADER);
+    gfx_draw_text(&g_win, 16, 8,  "BrunOS - Hardware Info", COL_HDR_FG, COL_HEADER);
     gfx_draw_text(&g_win, 16, 26,
                   g_hw.safe_mode ? "Mode: SAFE (no disk, no audio)" : "Mode: Normal",
-                  g_hw.safe_mode ? COL_WARN : 0x00E1F5FEu, COL_HEADER);
+                  g_hw.safe_mode ? 0x00FBBF24u : theme_blend(COL_HEADER, COL_HDR_FG, 85u), COL_HEADER);
 
     char line[96];
     /* Summary card */
@@ -114,19 +119,20 @@ static void render(void) {
     /* Buttons */
     gfx_fill_rect(&g_win, 12, 424, 90, 26, COL_BTN);
     gfx_draw_border(&g_win, 12, 424, 90, 26, COL_BORDER);
-    gfx_draw_text(&g_win, 40, 429, "Up", COL_WHITE, COL_BTN);
+    gfx_draw_text(&g_win, 40, 429, "Up", COL_BTN_FG, COL_BTN);
 
     gfx_fill_rect(&g_win, 110, 424, 90, 26, COL_BTN);
     gfx_draw_border(&g_win, 110, 424, 90, 26, COL_BORDER);
-    gfx_draw_text(&g_win, 138, 429, "Down", COL_WHITE, COL_BTN);
+    gfx_draw_text(&g_win, 138, 429, "Down", COL_BTN_FG, COL_BTN);
 
     gfx_fill_rect(&g_win, 518, 424, 90, 26, COL_HEADER);
-    gfx_draw_text(&g_win, 545, 429, "Close", COL_WHITE, COL_HEADER);
+    gfx_draw_text(&g_win, 545, 429, "Close", COL_HDR_FG, COL_HEADER);
 
     gfx_draw_border(&g_win, 0, 0, WIN_W, WIN_H, COL_BORDER);
 }
 
 int main(void) {
+    (void)theme_get(&g_theme);
     (void)hwinfo_get(&g_hw);
     if (win_create(200, 120, WIN_W, WIN_H, "Hardware Info", &g_win) < 0) {
         return 1;
@@ -138,6 +144,12 @@ int main(void) {
         struct win_event ev;
         int64_t r = win_wait_event(g_win.id, &ev, 250);
         if (r < 0) break;
+        struct brunos_theme nt;
+        if (theme_get(&nt) == 0 && nt.generation != g_theme.generation) {
+            g_theme = nt;
+            render();
+            (void)win_present(g_win.id, NULL);
+        }
         if (r == 1) {
             if (ev.type == WIN_EV_CLOSE) break;
             if (ev.type == WIN_EV_KEY_DOWN) {

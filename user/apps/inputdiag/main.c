@@ -1,23 +1,26 @@
 #include <brunos/gui.h>
 #include <brunos/input_diag.h>
+#include <brunos/theme.h>
 #include <stdio.h>
 #include <string.h>
 
 #define WIN_W   680
 #define WIN_H   440
 
-#define BG      0x000B1220u
-#define HEADER  0x000078D7u
-#define ACCENT  0x0038BDF8u
-#define CARD    0x00162032u
-#define ROWALT  0x001E293Bu
-#define BORDER  0x00334155u
-#define WHITE   0x00FFFFFFu
-#define FG      0x00E5E7EBu
-#define MUTED   0x0094A3B8u
-#define OK_COL  0x004ADE80u
-#define WARN_C  0x00FBBF24u
-#define ERR_C   0x00F87171u
+static struct brunos_theme g_theme;
+
+#define BG      (g_theme.win_bg)
+#define HEADER  (g_theme.title_active)
+#define ACCENT  (g_theme.accent)
+#define CARD    (g_theme.panel_bg)
+#define ROWALT  (theme_blend(g_theme.panel_bg, g_theme.text_primary, 8u))
+#define BORDER  (g_theme.border_inactive)
+#define WHITE   (g_theme.title_text)
+#define FG      (g_theme.text_primary)
+#define MUTED   (g_theme.text_muted)
+#define OK_COL  (theme_luma(g_theme.panel_bg) >= 145u ? 0x0015803Du : 0x004ADE80u)
+#define WARN_C  (theme_luma(g_theme.panel_bg) >= 145u ? 0x00B45309u : 0x00FBBF24u)
+#define ERR_C   (theme_luma(g_theme.panel_bg) >= 145u ? 0x00B91C1Cu : 0x00F87171u)
 
 static struct brunos_input_diag g_diag;
 
@@ -28,9 +31,9 @@ static void draw_diag(const struct win_info *win) {
     gfx_draw_text(win, 14, 11, "Input Diagnostics - Raw PS/2 Packets & Error Counters", WHITE, HEADER);
 
     /* Clear button in header */
-    gfx_fill_rect(win, WIN_W - 86, 7, 74, 24, 0x001E3A5Fu);
+    gfx_fill_rect(win, WIN_W - 86, 7, 74, 24, g_theme.btn_bg);
     gfx_draw_border(win, WIN_W - 86, 7, 74, 24, ACCENT);
-    gfx_draw_text(win, WIN_W - 69, 11, "Clear", WHITE, 0x001E3A5Fu);
+    gfx_draw_text(win, WIN_W - 69, 11, "Clear", g_theme.btn_text, g_theme.btn_bg);
 
     char line[144];
     snprintf(line, sizeof(line),
@@ -41,7 +44,7 @@ static void draw_diag(const struct win_info *win) {
              g_diag.touchpad_name[0] ? g_diag.touchpad_name : "Standard PS/2",
              g_diag.mouse_id, g_diag.pkt_size, g_diag.cycle,
              g_diag.usb_kbd_count, g_diag.usb_mouse_count);
-    gfx_draw_text(win, 14, 48, line, WHITE, BG);
+    gfx_draw_text(win, 14, 48, line, FG, BG);
 
     snprintf(line, sizeof(line),
              "Cursor: (%d, %d)   Buttons: [%c %c %c]",
@@ -130,6 +133,7 @@ static void draw_diag(const struct win_info *win) {
 }
 
 int main(void) {
+    (void)theme_get(&g_theme);
     struct win_info win;
     if (win_create(160, 120, WIN_W, WIN_H, "Input Diagnostics", &win) < 0) {
         return 1;
@@ -174,6 +178,11 @@ int main(void) {
         uint64_t errs = g_diag.resync_count + g_diag.overflow_count + g_diag.quarantine_drops +
                         g_diag.status_err_count + g_diag.non_aux_count +
                         g_diag.bat_reset_count + g_diag.ack_discard_count;
+        struct brunos_theme nt;
+        if (theme_get(&nt) == 0 && nt.generation != g_theme.generation) {
+            g_theme = nt;
+            need_redraw = 1;
+        }
         if (need_redraw || g_diag.total_bytes != last_bytes ||
             g_diag.total_packets != last_pkts || g_diag.usb_packets != last_usb_pkts ||
             errs != last_errs) {

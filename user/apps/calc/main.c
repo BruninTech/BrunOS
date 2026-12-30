@@ -1,5 +1,6 @@
 #include <brunos/gui.h>
 #include <brunos/input.h>
+#include <brunos/theme.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -7,24 +8,26 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* BrunOS flat Windows 8.1 palette */
-#define BG       0x001E293Bu
-#define CARD     0x000F172Au
-#define HEADER   0x000078D7u
-#define ACCENT   0x0038BDF8u
-#define BORDER   0x00334155u
-#define BTN      0x00263549u
-#define BTN_HOV  0x00334861u
-#define BTN_ACT  0x00415A77u
-#define OP       0x001E3A5Fu
-#define OP_HOV   0x00284D7Du
-#define OP_ACT   0x0034629Bu
-#define EQ_HOV   0x00198AE8u
-#define EQ_ACT   0x00005EA8u
-#define WHITE    0x00FFFFFFu
-#define FG       0x00E5E7EBu
-#define MUTED    0x0094A3B8u
-#define ERR_COL  0x00F87171u
+static struct brunos_theme g_theme;
+
+/* Theme-adaptive flat Calculator palette */
+#define BG       (g_theme.win_bg)
+#define CARD     (g_theme.panel_bg)
+#define HEADER   (g_theme.title_active)
+#define ACCENT   (g_theme.accent)
+#define BORDER   (g_theme.border_inactive)
+#define BTN      (g_theme.btn_bg)
+#define BTN_HOV  (theme_blend(g_theme.btn_bg, g_theme.text_primary, 12u))
+#define BTN_ACT  (theme_blend(g_theme.btn_bg, g_theme.accent, 28u))
+#define OP       (theme_blend(g_theme.btn_bg, g_theme.accent, 22u))
+#define OP_HOV   (theme_blend(g_theme.btn_bg, g_theme.accent, 36u))
+#define OP_ACT   (theme_blend(g_theme.btn_bg, g_theme.accent, 50u))
+#define EQ_HOV   (theme_blend(g_theme.title_active, 0x00FFFFFFu, 15u))
+#define EQ_ACT   (theme_blend(g_theme.title_active, 0x00000000u, 18u))
+#define WHITE    (g_theme.btn_text)
+#define FG       (g_theme.text_primary)
+#define MUTED    (g_theme.text_muted)
+#define ERR_COL  0x00DC2626u
 
 #define WIN_W 300
 #define WIN_H 410
@@ -794,6 +797,7 @@ static bool handle_key(const struct win_event *ev) {
 }
 
 int main(void) {
+    (void)theme_get(&g_theme);
     struct win_info win;
     if (win_create(360, 140, WIN_W, WIN_H, "Calculator", &win) < 0) {
         return 1;
@@ -807,6 +811,12 @@ int main(void) {
         struct win_event ev;
         int64_t r = win_wait_event(win.id, &ev, 80);
         if (r < 0) break;
+        struct brunos_theme nt;
+        if (theme_get(&nt) == 0 && nt.generation != g_theme.generation) {
+            g_theme = nt;
+            draw_calc(&win);
+            (void)win_present(win.id, NULL);
+        }
         if (r == 0) continue;
 
         bool dirty = false;

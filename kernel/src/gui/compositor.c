@@ -23,6 +23,7 @@
 #include "proc/sched.h"
 #include "uapi/input.h"
 #include "uapi/syscall.h"
+#include "uapi/theme.h"
 
 #define GUI_MAX_WINDOWS   16u
 #define WIN_SLOT_STRIDE   (8ULL * 1024ULL * 1024ULL) /* 8 MiB per window buffer */
@@ -207,6 +208,215 @@ static bool g_mem_checked = false;
 static uint64_t g_base_pmm = 0;
 static size_t g_base_heap_used = 0;
 static size_t g_base_heap_free = 0;
+
+static struct brunos_theme g_theme;
+
+static uint32_t theme_luma_k(uint32_t c) {
+    uint32_t r = (c >> 16) & 0xFFu;
+    uint32_t g = (c >> 8) & 0xFFu;
+    uint32_t b = c & 0xFFu;
+    return (r * 299u + g * 587u + b * 114u) / 1000u;
+}
+
+static uint32_t theme_contrast_k(uint32_t bg) {
+    return (theme_luma_k(bg) >= 145u) ? 0x000F172Au : 0x00FFFFFFu;
+}
+
+static uint32_t theme_blend_k(uint32_t a, uint32_t b, uint32_t pct_b) {
+    if (pct_b > 100u) pct_b = 100u;
+    uint32_t pct_a = 100u - pct_b;
+    uint32_t ar = (a >> 16) & 0xFFu, ag = (a >> 8) & 0xFFu, ab = a & 0xFFu;
+    uint32_t br = (b >> 16) & 0xFFu, bg = (b >> 8) & 0xFFu, bb = b & 0xFFu;
+    uint32_t r = (ar * pct_a + br * pct_b) / 100u;
+    uint32_t g = (ag * pct_a + bg * pct_b) / 100u;
+    uint32_t bl = (ab * pct_a + bb * pct_b) / 100u;
+    return (r << 16) | (g << 8) | bl;
+}
+
+static const char *theme_name_k(uint32_t id) {
+    switch (id) {
+    case THEME_ID_DARK:   return "Dark";
+    case THEME_ID_LIGHT:  return "Light";
+    case THEME_ID_LUNA:   return "Luna (XP)";
+    case THEME_ID_CUSTOM: return "Custom";
+    default:              return "Dark";
+    }
+}
+
+static void theme_fill_preset_k(uint32_t id, struct brunos_theme *out) {
+    memset(out, 0, sizeof(*out));
+    out->id = id;
+    out->flags = 0u;
+
+    if (id == THEME_ID_LIGHT) {
+        out->title_active    = 0x00E2E8F0u;
+        out->title_inactive  = 0x00F1F5F9u;
+        out->title_text      = 0x000F172Au;
+        out->title_inact_fg  = 0x0064748Bu;
+        out->border_active   = 0x000078D7u;
+        out->border_inactive = 0x00CBD5E1u;
+        out->close_bg        = 0x00E81123u;
+        out->taskbar_bg      = 0x00E2E8F0u;
+        out->taskbar_line    = 0x0094A3B8u;
+        out->start_bg        = 0x000078D7u;
+        out->start_open      = 0x00005A9Eu;
+        out->start_text      = 0x00FFFFFFu;
+        out->tab_active      = 0x00FFFFFFu;
+        out->tab_inactive    = 0x00CBD5E1u;
+        out->tab_minimized   = 0x00DCE3ECu;
+        out->menu_bg         = 0x00F8FAFCu;
+        out->menu_hover      = 0x000078D7u;
+        out->menu_text       = 0x000F172Au;
+        out->menu_muted      = 0x00475569u;
+        out->win_bg          = 0x00F1F5F9u;
+        out->panel_bg        = 0x00FFFFFFu;
+        out->btn_bg          = 0x00E2E8F0u;
+        out->btn_text        = 0x000F172Au;
+        out->text_primary    = 0x000F172Au;
+        out->text_muted      = 0x00475569u;
+        out->accent          = 0x000078D7u;
+        out->watermark_text  = 0x00FFFFFFu;
+        out->desktop_default = 0x003B82C4u;
+        return;
+    }
+
+    if (id == THEME_ID_LUNA) {
+        out->flags           = THEME_FLAG_LUNA_BEVEL;
+        out->title_active    = 0x000055E5u;
+        out->title_inactive  = 0x007A96DFu;
+        out->title_text      = 0x00FFFFFFu;
+        out->title_inact_fg  = 0x00E8EEF9u;
+        out->border_active   = 0x00003C74u;
+        out->border_inactive = 0x007A96DFu;
+        out->close_bg        = 0x00D84C29u;
+        out->taskbar_bg      = 0x00245EDBu;
+        out->taskbar_line    = 0x004F90FFu;
+        out->start_bg        = 0x003D9A3Eu;
+        out->start_open      = 0x002E7D32u;
+        out->start_text      = 0x00FFFFFFu;
+        out->tab_active      = 0x001D4AA8u;
+        out->tab_inactive    = 0x003C7CF0u;
+        out->tab_minimized   = 0x002E63C8u;
+        out->menu_bg         = 0x00FFFFFFu;
+        out->menu_hover      = 0x00316AC5u;
+        out->menu_text       = 0x00111827u;
+        out->menu_muted      = 0x0052525Bu;
+        out->win_bg          = 0x00ECE9D8u;
+        out->panel_bg        = 0x00FFFFFFu;
+        out->btn_bg          = 0x00E3DEC6u;
+        out->btn_text        = 0x00111827u;
+        out->text_primary    = 0x00111827u;
+        out->text_muted      = 0x0057534Eu;
+        out->accent          = 0x00316AC5u;
+        out->watermark_text  = 0x00F8FAFCu;
+        out->desktop_default = 0x003A6EA5u;
+        return;
+    }
+
+    if (id == THEME_ID_CUSTOM) {
+        out->id              = THEME_ID_CUSTOM;
+        out->title_active    = 0x005B21B6u;
+        out->title_inactive  = 0x003B2F4Au;
+        out->title_text      = 0x00FFFFFFu;
+        out->title_inact_fg  = 0x00D8D0E4u;
+        out->border_active   = 0x00A78BFAu;
+        out->border_inactive = 0x00574968u;
+        out->close_bg        = 0x00E11D48u;
+        out->taskbar_bg      = 0x001A1326u;
+        out->taskbar_line    = 0x003B2F4Au;
+        out->start_bg        = 0x007C3AEDu;
+        out->start_open      = 0x005B21B6u;
+        out->start_text      = 0x00FFFFFFu;
+        out->tab_active      = 0x003D2B5Eu;
+        out->tab_inactive    = 0x00261D36u;
+        out->tab_minimized   = 0x001E162Bu;
+        out->menu_bg         = 0x001F172Du;
+        out->menu_hover      = 0x007C3AEDu;
+        out->menu_text       = 0x00F3E8FFu;
+        out->menu_muted      = 0x00A78BFAu;
+        out->win_bg          = 0x00241B35u;
+        out->panel_bg        = 0x00181224u;
+        out->btn_bg          = 0x0035284Eu;
+        out->btn_text        = 0x00F3E8FFu;
+        out->text_primary    = 0x00F5F3FFu;
+        out->text_muted      = 0x00B8A8CFu;
+        out->accent          = 0x00C084FCu;
+        out->watermark_text  = 0x00E9D5FFu;
+        out->desktop_default = 0x002E1065u;
+        return;
+    }
+
+    out->id              = THEME_ID_DARK;
+    out->title_active    = 0x000078D7u;
+    out->title_inactive  = 0x00334155u;
+    out->title_text      = 0x00FFFFFFu;
+    out->title_inact_fg  = 0x00E2E8F0u;
+    out->border_active   = 0x0000A4EFu;
+    out->border_inactive = 0x00475569u;
+    out->close_bg        = 0x00E81123u;
+    out->taskbar_bg      = 0x000B1220u;
+    out->taskbar_line    = 0x001E293Bu;
+    out->start_bg        = 0x000078D7u;
+    out->start_open      = 0x00005A9Eu;
+    out->start_text      = 0x00FFFFFFu;
+    out->tab_active      = 0x001E3A5Fu;
+    out->tab_inactive    = 0x00151F30u;
+    out->tab_minimized   = 0x000F172Au;
+    out->menu_bg         = 0x00101A2Du;
+    out->menu_hover      = 0x000078D7u;
+    out->menu_text       = 0x00FFFFFFu;
+    out->menu_muted      = 0x0094A3B8u;
+    out->win_bg          = 0x001E293Bu;
+    out->panel_bg        = 0x000F172Au;
+    out->btn_bg          = 0x00263549u;
+    out->btn_text        = 0x00FFFFFFu;
+    out->text_primary    = 0x00E5E7EBu;
+    out->text_muted      = 0x0094A3B8u;
+    out->accent          = 0x0038BDF8u;
+    out->watermark_text  = 0x00E2E8F0u;
+    out->desktop_default = 0x000F2942u;
+}
+
+static void theme_normalize_custom_k(struct brunos_theme *t) {
+    t->id              = THEME_ID_CUSTOM;
+    t->flags           &= THEME_FLAG_LUNA_BEVEL;
+    t->title_active    &= 0x00FFFFFFu;
+    t->title_inactive  &= 0x00FFFFFFu;
+    t->taskbar_bg      &= 0x00FFFFFFu;
+    t->start_bg        &= 0x00FFFFFFu;
+    t->menu_bg         &= 0x00FFFFFFu;
+    t->win_bg          &= 0x00FFFFFFu;
+    t->text_primary    &= 0x00FFFFFFu;
+    t->border_active   &= 0x00FFFFFFu;
+    t->accent          &= 0x00FFFFFFu;
+    t->watermark_text  &= 0x00FFFFFFu;
+
+    bool light_win  = (theme_luma_k(t->win_bg) >= 145u);
+    bool light_tb   = (theme_luma_k(t->taskbar_bg) >= 145u);
+    bool light_menu = (theme_luma_k(t->menu_bg) >= 145u);
+
+    t->title_text      = theme_contrast_k(t->title_active);
+    t->title_inact_fg  = theme_blend_k(t->title_inactive, theme_contrast_k(t->title_inactive), 75u);
+    t->border_inactive = theme_blend_k(t->title_inactive, t->border_active, 25u);
+    t->close_bg        = 0x00E11D48u;
+
+    t->taskbar_line    = theme_blend_k(t->taskbar_bg, light_tb ? 0x00475569u : 0x00FFFFFFu, 22u);
+    t->start_open      = theme_blend_k(t->start_bg, 0x00000000u, 22u);
+    t->start_text      = theme_contrast_k(t->start_bg);
+    t->tab_active      = theme_blend_k(t->taskbar_bg, t->accent, 30u);
+    t->tab_inactive    = theme_blend_k(t->taskbar_bg, light_tb ? 0x00000000u : 0x00FFFFFFu, 10u);
+    t->tab_minimized   = theme_blend_k(t->taskbar_bg, light_tb ? 0x00000000u : 0x00FFFFFFu, 4u);
+
+    t->menu_hover      = t->accent;
+    t->menu_text       = theme_contrast_k(t->menu_bg);
+    t->menu_muted      = theme_blend_k(t->menu_bg, t->menu_text, 55u);
+
+    t->panel_bg        = theme_blend_k(t->win_bg, light_win ? 0x00FFFFFFu : 0x00000000u, light_win ? 65u : 28u);
+    t->btn_bg          = theme_blend_k(t->win_bg, light_win ? 0x00CBD5E1u : 0x00FFFFFFu, light_win ? 45u : 14u);
+    t->btn_text        = theme_contrast_k(t->btn_bg);
+    t->text_muted      = theme_blend_k(t->win_bg, t->text_primary, 60u);
+    t->desktop_default = light_menu ? 0x003B82C4u : 0x000F2942u;
+}
 
 static const char *const g_menu_labels[START_MENU_ITEMS] = {
     "Terminal",
@@ -547,17 +757,19 @@ static void bb_draw_ctx_menu(struct g_rect clip) {
     struct g_rect mr = ctx_menu_rect();
     struct g_rect mv;
     if (!rect_intersect(mr, clip, &mv)) return;
-    bb_fill_rect(mr, COL_MENU_BG, clip);
-    bb_fill_rect((struct g_rect){ mr.x, mr.y, mr.w, 1 }, COL_BORDER_ACT, clip);
-    bb_fill_rect((struct g_rect){ mr.x, mr.y + mr.h - 1, mr.w, 1 }, COL_BORDER_ACT, clip);
-    bb_fill_rect((struct g_rect){ mr.x, mr.y, 1, mr.h }, COL_BORDER_ACT, clip);
-    bb_fill_rect((struct g_rect){ mr.x + mr.w - 1, mr.y, 1, mr.h }, COL_BORDER_ACT, clip);
+    bb_fill_rect(mr, g_theme.menu_bg, clip);
+    bb_fill_rect((struct g_rect){ mr.x, mr.y, mr.w, 1 }, g_theme.border_active, clip);
+    bb_fill_rect((struct g_rect){ mr.x, mr.y + mr.h - 1, mr.w, 1 }, g_theme.border_active, clip);
+    bb_fill_rect((struct g_rect){ mr.x, mr.y, 1, mr.h }, g_theme.border_active, clip);
+    bb_fill_rect((struct g_rect){ mr.x + mr.w - 1, mr.y, 1, mr.h }, g_theme.border_active, clip);
     for (int i = 0; i < CTX_MENU_ITEMS; i++) {
         struct g_rect ir = { mr.x + 2, mr.y + 2 + i * CTX_MENU_ITEM_H, mr.w - 4, CTX_MENU_ITEM_H };
+        uint32_t fg = g_theme.menu_text;
         if (g_ctx_hover == i) {
-            bb_fill_rect(ir, COL_MENU_HOVER, clip);
+            bb_fill_rect(ir, g_theme.menu_hover, clip);
+            fg = theme_contrast_k(g_theme.menu_hover);
         }
-        bb_draw_text(mr.x + 12, ir.y + 7, ctx_labels[i], COL_WHITE, clip);
+        bb_draw_text(mr.x + 12, ir.y + 7, ctx_labels[i], fg, clip);
     }
 }
 
@@ -569,11 +781,11 @@ static void bb_draw_desktop_icon(int idx, struct g_rect clip) {
     }
 
     if (idx == g_selected_icon) {
-        bb_fill_rect(r, 0x001B436Bu, clip);
-        bb_fill_rect((struct g_rect){ r.x, r.y, r.w, 1 }, COL_BORDER_ACT, clip);
-        bb_fill_rect((struct g_rect){ r.x, r.y + r.h - 1, r.w, 1 }, COL_BORDER_ACT, clip);
-        bb_fill_rect((struct g_rect){ r.x, r.y, 1, r.h }, COL_BORDER_ACT, clip);
-        bb_fill_rect((struct g_rect){ r.x + r.w - 1, r.y, 1, r.h }, COL_BORDER_ACT, clip);
+        bb_fill_rect(r, theme_blend_k(g_desktop_color, g_theme.accent, 35u), clip);
+        bb_fill_rect((struct g_rect){ r.x, r.y, r.w, 1 }, g_theme.border_active, clip);
+        bb_fill_rect((struct g_rect){ r.x, r.y + r.h - 1, r.w, 1 }, g_theme.border_active, clip);
+        bb_fill_rect((struct g_rect){ r.x, r.y, 1, r.h }, g_theme.border_active, clip);
+        bb_fill_rect((struct g_rect){ r.x + r.w - 1, r.y, 1, r.h }, g_theme.border_active, clip);
     }
 
     /* Original crisp 36x36 flat vector-style icons */
@@ -682,10 +894,12 @@ static void bb_draw_desktop_icon(int idx, struct g_rect clip) {
     const char *lbl = g_icon_labels[idx];
     int32_t lw = (int32_t)strlen(lbl) * FONT_WIDTH;
     int32_t lx = r.x + (r.w - lw) / 2;
-    if (g_wall_mode == WALL_MODE_IMAGE && g_wallbuf != NULL) {
+    uint32_t lbl_fg = (g_wall_mode == WALL_MODE_IMAGE && g_wallbuf != NULL)
+        ? COL_WHITE : theme_contrast_k(g_desktop_color);
+    if (lbl_fg == 0x00FFFFFFu) {
         bb_draw_text(lx + 1, r.y + 49, lbl, 0x00000000u, clip);
     }
-    bb_draw_text(lx, r.y + 48, lbl, COL_WHITE, clip);
+    bb_draw_text(lx, r.y + 48, lbl, lbl_fg, clip);
 }
 
 static void bb_draw_desktop(struct g_rect clip) {
@@ -702,8 +916,10 @@ static void bb_draw_desktop(struct g_rect clip) {
         int32_t bx = g_sw - 140;
         int32_t by = g_sh - TASKBAR_H - 44;
         bb_draw_logo(bx, by, 4, clip);
-        bb_draw_text(bx + 43, by + 4, "BrunOS", 0x00000000u, clip);
-        bb_draw_text(bx + 42, by + 3, "BrunOS", 0x00E2E8F0u, clip);
+        uint32_t wm_fg = g_theme.watermark_text;
+        uint32_t wm_sh = (theme_luma_k(wm_fg) >= 128u) ? 0x00000000u : 0x00FFFFFFu;
+        bb_draw_text(bx + 43, by + 4, "BrunOS", wm_sh, clip);
+        bb_draw_text(bx + 42, by + 3, "BrunOS", wm_fg, clip);
     }
     for (int i = 0; i < DESKTOP_ICON_CNT; i++) {
         bb_draw_desktop_icon(i, clip);
@@ -737,10 +953,11 @@ static void bb_draw_window(const struct gui_window *w, struct g_rect clip) {
     }
 
     bool focused = (w->id == g_focused_id);
-    uint32_t border_col = focused ? COL_BORDER_ACT : COL_BORDER_INACT;
-    uint32_t title_col  = focused ? COL_TITLE_ACTIVE : COL_TITLE_INACT;
+    uint32_t border_col = focused ? g_theme.border_active : g_theme.border_inactive;
+    uint32_t title_col  = focused ? g_theme.title_active : g_theme.title_inactive;
+    uint32_t title_fg   = focused ? g_theme.title_text : g_theme.title_inact_fg;
 
-    /* 1px flat border */
+    /* 1px border */
     bb_fill_rect((struct g_rect){ frame.x, frame.y, frame.w, WIN_BORDER }, border_col, clip);
     bb_fill_rect((struct g_rect){ frame.x, frame.y + frame.h - WIN_BORDER, frame.w, WIN_BORDER }, border_col, clip);
     bb_fill_rect((struct g_rect){ frame.x, frame.y, WIN_BORDER, frame.h }, border_col, clip);
@@ -749,6 +966,11 @@ static void bb_draw_window(const struct gui_window *w, struct g_rect clip) {
     /* Titlebar */
     struct g_rect tr = win_title_rect(w);
     bb_fill_rect(tr, title_col, clip);
+    if (g_theme.flags & THEME_FLAG_LUNA_BEVEL) {
+        uint32_t hi = focused ? 0x003B8CFFu : 0x009BB4ECu;
+        bb_fill_rect((struct g_rect){ tr.x, tr.y, tr.w, 2 }, hi, clip);
+        bb_fill_rect((struct g_rect){ tr.x, tr.y + tr.h - 1, tr.w, 1 }, 0x00003C74u, clip);
+    }
 
     struct g_rect title_clip = tr;
     if (title_clip.w > TITLE_BTN_W * 2 + 12) {
@@ -756,20 +978,21 @@ static void bb_draw_window(const struct gui_window *w, struct g_rect clip) {
     }
     struct g_rect tc;
     if (rect_intersect(title_clip, clip, &tc)) {
-        bb_draw_text(tr.x + 10, tr.y + 6, w->title, COL_WHITE, tc);
+        bb_draw_text(tr.x + 10, tr.y + 6, w->title, title_fg, tc);
     }
 
     /* Minimize (-) and Close (X) buttons */
     struct g_rect mb = win_min_btn_rect(w);
-    bb_fill_rect((struct g_rect){ mb.x + 8, mb.y + 18, 10, 2 }, COL_WHITE, clip);
+    bb_fill_rect((struct g_rect){ mb.x + 8, mb.y + 18, 10, 2 }, title_fg, clip);
 
     struct g_rect cb = win_close_btn_rect(w);
     if (w->close_requested) {
-        bb_fill_rect(cb, COL_CLOSE_BG, clip);
+        bb_fill_rect(cb, g_theme.close_bg, clip);
     } else if (focused) {
-        bb_fill_rect(cb, 0x00C42B1Cu, clip);
+        bb_fill_rect(cb, g_theme.close_bg, clip);
     }
-    bb_draw_text(cb.x + 9, cb.y + 6, "X", COL_WHITE, clip);
+    uint32_t cb_fg = (w->close_requested || focused) ? theme_contrast_k(g_theme.close_bg) : title_fg;
+    bb_draw_text(cb.x + 9, cb.y + 6, "X", cb_fg, clip);
 
     /* Client pixel buffer blit */
     struct g_rect cr = win_client_rect(w);
@@ -793,18 +1016,28 @@ static void bb_draw_taskbar(struct g_rect clip) {
         return;
     }
 
-    bb_fill_rect(tb, COL_TASKBAR, clip);
-    bb_fill_rect((struct g_rect){ 0, tb.y, g_sw, 1 }, COL_TASKBAR_LINE, clip);
+    bb_fill_rect(tb, g_theme.taskbar_bg, clip);
+    if (g_theme.flags & THEME_FLAG_LUNA_BEVEL) {
+        bb_fill_rect((struct g_rect){ 0, tb.y, g_sw, 2 }, 0x004F90FFu, clip);
+    } else {
+        bb_fill_rect((struct g_rect){ 0, tb.y, g_sw, 1 }, g_theme.taskbar_line, clip);
+    }
 
     /* Start button */
     struct g_rect sb = start_btn_rect();
-    bb_fill_rect(sb, g_start_open ? COL_START_OPEN : COL_START_BG, clip);
+    uint32_t sbg = g_start_open ? g_theme.start_open : g_theme.start_bg;
+    bb_fill_rect(sb, sbg, clip);
+    if (g_theme.flags & THEME_FLAG_LUNA_BEVEL) {
+        bb_fill_rect((struct g_rect){ sb.x, sb.y, sb.w, 2 }, 0x0066C76Bu, clip);
+    }
     bb_draw_logo(9, tb.y + 12, 3, clip);
-    bb_draw_text(38, tb.y + 11, "Start", COL_WHITE, clip);
+    bb_draw_text(38, tb.y + 11, "Start", g_theme.start_text, clip);
 
     /* Layout badge + Clock on the right */
+    uint32_t tb_fg = theme_contrast_k(g_theme.taskbar_bg);
+    uint32_t tb_muted = theme_blend_k(g_theme.taskbar_bg, tb_fg, 65u);
     struct g_rect lb = layout_badge_rect();
-    bb_draw_text(lb.x + 8, tb.y + 11, kbd_layout_name(kbd_get_layout()), COL_TEXT_MUTED, clip);
+    bb_draw_text(lb.x + 8, tb.y + 11, kbd_layout_name(kbd_get_layout()), tb_muted, clip);
 
     struct brunos_time_info ti;
     rtc_get_info(&ti);
@@ -813,8 +1046,8 @@ static void bb_draw_taskbar(struct g_rect clip) {
     ksnprintf(tbuf, sizeof(tbuf), "%02u:%02u:%02u", ti.hour, ti.minute, ti.second);
     ksnprintf(dbuf, sizeof(dbuf), "%02u/%02u/%04u", ti.day, ti.month, ti.year);
     struct g_rect ck = clock_rect();
-    bb_draw_text(ck.x + 16, tb.y + 3,  tbuf, COL_TEXT_LIGHT, clip);
-    bb_draw_text(ck.x + 8,  tb.y + 20, dbuf, COL_TEXT_MUTED, clip);
+    bb_draw_text(ck.x + 16, tb.y + 3,  tbuf, tb_fg, clip);
+    bb_draw_text(ck.x + 8,  tb.y + 20, dbuf, tb_muted, clip);
 
     /* Window tabs */
     int32_t tx = START_BTN_W + 6;
@@ -838,16 +1071,19 @@ static void bb_draw_taskbar(struct g_rect clip) {
         int32_t rw = min_i32(tab_w - 4, max_tx - tx);
         struct g_rect tab = { tx, tb.y + 4, rw, TASKBAR_H - 8 };
         bool active = (w->id == g_focused_id && !w->minimized);
-        uint32_t bg = active ? COL_TAB_ACT : (w->minimized ? COL_TAB_MIN : COL_TAB_INACT);
+        uint32_t bg = active ? g_theme.tab_active : (w->minimized ? g_theme.tab_minimized : g_theme.tab_inactive);
         bb_fill_rect(tab, bg, clip);
         if (active) {
-            bb_fill_rect((struct g_rect){ tab.x, tab.y + tab.h - 2, tab.w, 2 }, COL_BORDER_ACT, clip);
+            bb_fill_rect((struct g_rect){ tab.x, tab.y + tab.h - 2, tab.w, 2 }, g_theme.border_active, clip);
+        }
+        uint32_t tab_fg = theme_contrast_k(bg);
+        if (w->minimized) {
+            tab_fg = theme_blend_k(bg, tab_fg, 70u);
         }
         struct g_rect tclip = { tab.x + 8, tab.y, max_i32(0, tab.w - 14), tab.h };
         struct g_rect tc;
         if (rect_intersect(tclip, clip, &tc)) {
-            bb_draw_text(tab.x + 8, tab.y + 7, w->title,
-                         active ? COL_WHITE : (w->minimized ? COL_TEXT_MUTED : COL_TEXT_LIGHT), tc);
+            bb_draw_text(tab.x + 8, tab.y + 7, w->title, tab_fg, tc);
         }
         tx += tab_w;
     }
@@ -882,18 +1118,20 @@ static void bb_draw_start_menu(struct g_rect clip) {
     if (!rect_intersect(mr, clip, &mv)) {
         return;
     }
-    bb_fill_rect(mr, COL_MENU_BG, clip);
-    bb_fill_rect((struct g_rect){ mr.x, mr.y, mr.w, 1 }, COL_BORDER_ACT, clip);
-    bb_fill_rect((struct g_rect){ mr.x + mr.w - 1, mr.y, 1, mr.h }, COL_BORDER_ACT, clip);
-    bb_fill_rect((struct g_rect){ mr.x, mr.y, 1, mr.h }, COL_BORDER_ACT, clip);
+    bb_fill_rect(mr, g_theme.menu_bg, clip);
+    bb_fill_rect((struct g_rect){ mr.x, mr.y, mr.w, 1 }, g_theme.border_active, clip);
+    bb_fill_rect((struct g_rect){ mr.x + mr.w - 1, mr.y, 1, mr.h }, g_theme.border_active, clip);
+    bb_fill_rect((struct g_rect){ mr.x, mr.y, 1, mr.h }, g_theme.border_active, clip);
     /* Subtle column divider */
     bb_fill_rect((struct g_rect){ mr.x + START_MENU_COL_W + 1, mr.y + 8, 1, mr.h - 16 },
-                 COL_TASKBAR_LINE, clip);
+                 theme_blend_k(g_theme.menu_bg, g_theme.menu_text, 20u), clip);
 
     for (int i = 0; i < START_MENU_ITEMS; i++) {
         struct g_rect ir = start_menu_item_rect(mr, i);
+        uint32_t fg = g_theme.menu_text;
         if (i == g_menu_hover) {
-            bb_fill_rect(ir, COL_MENU_HOVER, clip);
+            bb_fill_rect(ir, g_theme.menu_hover, clip);
+            fg = theme_contrast_k(g_theme.menu_hover);
         }
         uint32_t dot_col = (i == 7) ? COL_CLOSE_BG :
                            ((i == 6) ? 0x000D9488u :
@@ -902,7 +1140,7 @@ static void bb_draw_start_menu(struct g_rect clip) {
                            ((i == 1) ? 0x00F59E0Bu :
                            ((i >= 8) ? 0x0038BDF8u : COL_TITLE_ACTIVE)))));
         bb_fill_rect((struct g_rect){ ir.x + 12, ir.y + 11, 10, 10 }, dot_col, clip);
-        bb_draw_text(ir.x + 32, ir.y + 9, g_menu_labels[i], COL_WHITE, clip);
+        bb_draw_text(ir.x + 32, ir.y + 9, g_menu_labels[i], fg, clip);
     }
 }
 
@@ -921,13 +1159,14 @@ static void bb_draw_alt_tab_overlay(struct g_rect clip) {
     struct g_rect av;
     if (!rect_intersect(ar, clip, &av)) return;
 
-    bb_fill_rect(ar, COL_MENU_BG, clip);
-    bb_fill_rect((struct g_rect){ ar.x, ar.y, ar.w, 1 }, COL_BORDER_ACT, clip);
-    bb_fill_rect((struct g_rect){ ar.x, ar.y + ar.h - 1, ar.w, 1 }, COL_BORDER_ACT, clip);
-    bb_fill_rect((struct g_rect){ ar.x, ar.y, 1, ar.h }, COL_BORDER_ACT, clip);
-    bb_fill_rect((struct g_rect){ ar.x + ar.w - 1, ar.y, 1, ar.h }, COL_BORDER_ACT, clip);
-    bb_fill_rect((struct g_rect){ ar.x + 1, ar.y + 1, ar.w - 2, 32 }, COL_TASKBAR, clip);
-    bb_draw_text(ar.x + 14, ar.y + 9, "Switch Window (Alt+Tab)", COL_LOGO_4, clip);
+    bb_fill_rect(ar, g_theme.menu_bg, clip);
+    bb_fill_rect((struct g_rect){ ar.x, ar.y, ar.w, 1 }, g_theme.border_active, clip);
+    bb_fill_rect((struct g_rect){ ar.x, ar.y + ar.h - 1, ar.w, 1 }, g_theme.border_active, clip);
+    bb_fill_rect((struct g_rect){ ar.x, ar.y, 1, ar.h }, g_theme.border_active, clip);
+    bb_fill_rect((struct g_rect){ ar.x + ar.w - 1, ar.y, 1, ar.h }, g_theme.border_active, clip);
+    bb_fill_rect((struct g_rect){ ar.x + 1, ar.y + 1, ar.w - 2, 32 }, g_theme.taskbar_bg, clip);
+    bb_draw_text(ar.x + 14, ar.y + 9, "Switch Window (Alt+Tab)",
+                 theme_contrast_k(g_theme.taskbar_bg), clip);
 
     uint32_t start = 0;
     if (g_alt_tab_count > 10u && g_alt_tab_sel >= 10u) {
@@ -939,10 +1178,14 @@ static void bb_draw_alt_tab_overlay(struct g_rect clip) {
         if (w == NULL) continue;
         bool sel = (i == g_alt_tab_sel);
         struct g_rect row = { ar.x + 8, ar.y + 38 + (int32_t)shown * 30, ar.w - 16, 26 };
+        uint32_t rfg = g_theme.menu_text;
         if (sel) {
-            bb_fill_rect(row, COL_TITLE_ACTIVE, clip);
+            bb_fill_rect(row, g_theme.menu_hover, clip);
+            rfg = theme_contrast_k(g_theme.menu_hover);
         } else if (i == 0) {
-            bb_fill_rect(row, 0x00162238u, clip);
+            uint32_t cur_bg = theme_blend_k(g_theme.menu_bg, g_theme.accent, 18u);
+            bb_fill_rect(row, cur_bg, clip);
+            rfg = theme_contrast_k(cur_bg);
         }
         char line[64];
         if (w->minimized) {
@@ -953,7 +1196,7 @@ static void bb_draw_alt_tab_overlay(struct g_rect clip) {
         struct g_rect tclip = { row.x + 8, row.y, max_i32(0, row.w - 16), row.h };
         struct g_rect tc;
         if (rect_intersect(tclip, clip, &tc)) {
-            bb_draw_text(row.x + 10, row.y + 5, line, sel ? COL_WHITE : COL_TEXT_LIGHT, tc);
+            bb_draw_text(row.x + 10, row.y + 5, line, rfg, tc);
         }
     }
 }
@@ -1176,6 +1419,102 @@ static void gui_load_saved_wallpaper(void) {
     g_pending_wall_apply = true;
 }
 
+static void gui_load_saved_theme(void) {
+    theme_fill_preset_k(THEME_ID_DARK, &g_theme);
+    g_theme.generation = 1u;
+
+    struct vfs_file *cf = NULL;
+    if (vfs_kernel_open("/disk/System/theme.cfg", VFS_O_RDONLY, &cf) != 0) {
+        return;
+    }
+    char cfg[512];
+    int64_t n = vfs_kernel_read(cf, cfg, sizeof(cfg) - 1);
+    vfs_kernel_close(cf);
+    if (n <= 0) return;
+    cfg[n] = '\0';
+
+    uint32_t id = THEME_ID_DARK;
+    struct brunos_theme custom;
+    theme_fill_preset_k(THEME_ID_CUSTOM, &custom);
+
+    char *p = cfg;
+    while (*p != '\0') {
+        char *line = p;
+        while (*p != '\0' && *p != '\n' && *p != '\r') p++;
+        if (*p != '\0') { *p++ = '\0'; while (*p == '\n' || *p == '\r') p++; }
+        if (strncmp(line, "id=", 3) == 0) {
+            uint32_t v = 0;
+            const char *s = line + 3;
+            while (*s >= '0' && *s <= '9') { v = v * 10u + (uint32_t)(*s - '0'); s++; }
+            if (v < THEME_ID_COUNT) id = v;
+        } else if (strncmp(line, "title_active=", 13) == 0) {
+            custom.title_active = parse_hex_color(line + 13, custom.title_active);
+        } else if (strncmp(line, "title_inactive=", 15) == 0) {
+            custom.title_inactive = parse_hex_color(line + 15, custom.title_inactive);
+        } else if (strncmp(line, "taskbar_bg=", 11) == 0) {
+            custom.taskbar_bg = parse_hex_color(line + 11, custom.taskbar_bg);
+        } else if (strncmp(line, "start_bg=", 9) == 0) {
+            custom.start_bg = parse_hex_color(line + 9, custom.start_bg);
+        } else if (strncmp(line, "menu_bg=", 8) == 0) {
+            custom.menu_bg = parse_hex_color(line + 8, custom.menu_bg);
+        } else if (strncmp(line, "win_bg=", 7) == 0) {
+            custom.win_bg = parse_hex_color(line + 7, custom.win_bg);
+        } else if (strncmp(line, "text_primary=", 13) == 0) {
+            custom.text_primary = parse_hex_color(line + 13, custom.text_primary);
+        } else if (strncmp(line, "border_active=", 14) == 0) {
+            custom.border_active = parse_hex_color(line + 14, custom.border_active);
+        } else if (strncmp(line, "accent=", 7) == 0) {
+            custom.accent = parse_hex_color(line + 7, custom.accent);
+        } else if (strncmp(line, "watermark_text=", 15) == 0) {
+            custom.watermark_text = parse_hex_color(line + 15, custom.watermark_text);
+        } else if (strncmp(line, "luna_bevel=", 11) == 0) {
+            if (line[11] == '1') custom.flags |= THEME_FLAG_LUNA_BEVEL;
+            else custom.flags &= ~THEME_FLAG_LUNA_BEVEL;
+        }
+    }
+
+    if (id == THEME_ID_CUSTOM) {
+        theme_normalize_custom_k(&custom);
+        g_theme = custom;
+    } else {
+        theme_fill_preset_k(id, &g_theme);
+    }
+    g_theme.generation = 1u;
+    kprintf("[GUI] Restored theme %s (id=%u)\n", theme_name_k(g_theme.id), g_theme.id);
+}
+
+void gui_theme_get(struct brunos_theme *out) {
+    if (out == NULL) return;
+    uint64_t irq = spin_lock_irqsave(&g_gui_lock);
+    *out = g_theme;
+    spin_unlock_irqrestore(&g_gui_lock, irq);
+}
+
+int64_t gui_theme_set(const struct brunos_theme *req) {
+    if (req == NULL || req->id >= THEME_ID_COUNT) {
+        return -BRUNOS_EINVAL;
+    }
+    struct brunos_theme nt;
+    if (req->id == THEME_ID_CUSTOM) {
+        nt = *req;
+        theme_normalize_custom_k(&nt);
+    } else {
+        theme_fill_preset_k(req->id, &nt);
+    }
+
+    uint64_t irq = spin_lock_irqsave(&g_gui_lock);
+    nt.generation = g_theme.generation + 1u;
+    if (nt.generation == 0u) nt.generation = 1u;
+    g_theme = nt;
+    if (g_gui_active) {
+        damage_locked(0, 0, g_sw, g_sh);
+    }
+    spin_unlock_irqrestore(&g_gui_lock, irq);
+
+    kprintf("[GUI] Theme set to %s (id=%u)\n", theme_name_k(nt.id), nt.id);
+    return 0;
+}
+
 void gui_init(void) {
     g_sw = (int32_t)fb_width();
     g_sh = (int32_t)fb_height();
@@ -1221,6 +1560,7 @@ void gui_init(void) {
     g_ctx_hover = -1;
     g_disk_mounted = vfs_disk_mounted();
 
+    gui_load_saved_theme();
     gui_load_saved_wallpaper();
 
     g_base_pmm = pmm_free_page_count();

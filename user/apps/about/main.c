@@ -1,19 +1,25 @@
 #include <brunos/fs.h>
 #include <brunos/gui.h>
 #include <brunos/sysinfo.h>
+#include <brunos/theme.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
-#define BG      0x001E293Bu
-#define HEADER  0x000078D7u
-#define CARD    0x000F172Au
-#define BORDER  0x00334155u
-#define ACCENT  0x0038BDF8u
-#define WHITE   0x00FFFFFFu
-#define FG      0x00E5E7EBu
-#define MUTED   0x0094A3B8u
+static struct brunos_theme g_theme;
+
+#define BG      (g_theme.win_bg)
+#define HEADER  (g_theme.title_active)
+#define CARD    (g_theme.panel_bg)
+#define BORDER  (g_theme.border_inactive)
+#define ACCENT  (g_theme.accent)
+#define WHITE   (g_theme.btn_text)
+#define HDR_FG  (g_theme.title_text)
+#define HDR_SUB (theme_blend(g_theme.title_active, g_theme.title_text, 85u))
+#define BTN_BG  (g_theme.btn_bg)
+#define FG      (g_theme.text_primary)
+#define MUTED   (g_theme.text_muted)
 
 static const char *const ABOUT_LOGO_B[5] = {
     "####### ",
@@ -32,20 +38,21 @@ static void draw_about(const struct win_info *win) {
     gfx_fill_rect(win, 0, 0, (int32_t)win->width, 64, HEADER);
     gfx_fill_rect(win, 0, 64, (int32_t)win->width, 2, ACCENT);
     static const uint32_t logo_cols[5] = {
-        WHITE, 0x00E1F5FEu, 0x00B3E5FCu, 0x0081D4FAu, 0x0038BDF8u
+        0x00FFFFFFu, 0x00E1F5FEu, 0x00B3E5FCu, 0x0081D4FAu, 0x0038BDF8u
     };
     for (int r = 0; r < 5; r++) {
         for (int c = 0; c < 8; c++) {
             if (ABOUT_LOGO_B[r][c] == '#') {
-                gfx_fill_rect(win, 18 + c * 5, 19 + r * 5, 5, 5, logo_cols[r]);
+                uint32_t lc = (theme_luma(HEADER) >= 145u) ? ACCENT : logo_cols[r];
+                gfx_fill_rect(win, 18 + c * 5, 19 + r * 5, 5, 5, lc);
             }
         }
     }
-    gfx_draw_text(win, 72, 16, "BrunOS", WHITE, HEADER);
+    gfx_draw_text(win, 72, 16, "BrunOS", HDR_FG, HEADER);
     gfx_draw_text(win, 72, 36,
                   g_show_shortcuts ? "Keyboard Shortcuts Reference"
                                    : "Hobby x86_64 OS written from scratch",
-                  0x00E1F5FEu, HEADER);
+                  HDR_SUB, HEADER);
 
     /* Card */
     gfx_fill_rect(win, 16, 78, 388, 152, CARD);
@@ -95,16 +102,16 @@ static void draw_about(const struct win_info *win) {
     }
 
     /* Shortcuts / Hardware Info / OK buttons (preserve Hardware Info & OK coords!) */
-    gfx_fill_rect(win, 16, 240, 114, 28, 0x00263549u);
+    gfx_fill_rect(win, 16, 240, 114, 28, BTN_BG);
     gfx_draw_border(win, 16, 240, 114, 28, BORDER);
     gfx_draw_text(win, g_show_shortcuts ? 29 : 37, 246,
-                  g_show_shortcuts ? "System Info" : "Shortcuts", WHITE, 0x00263549u);
+                  g_show_shortcuts ? "System Info" : "Shortcuts", WHITE, BTN_BG);
 
-    gfx_fill_rect(win, 180, 240, 124, 28, 0x00263549u);
+    gfx_fill_rect(win, 180, 240, 124, 28, BTN_BG);
     gfx_draw_border(win, 180, 240, 124, 28, BORDER);
-    gfx_draw_text(win, 190, 246, "Hardware Info", WHITE, 0x00263549u);
+    gfx_draw_text(win, 190, 246, "Hardware Info", WHITE, BTN_BG);
     gfx_fill_rect(win, 314, 240, 90, 28, HEADER);
-    gfx_draw_text(win, 351, 246, "OK", WHITE, HEADER);
+    gfx_draw_text(win, 351, 246, "OK", HDR_FG, HEADER);
     gfx_draw_border(win, 0, 0, (int32_t)win->width, (int32_t)win->height, BORDER);
 }
 
@@ -112,6 +119,7 @@ int main(int argc, char **argv) {
     if (argc > 1 && argv[1] != NULL && strcmp(argv[1], "--shortcuts") == 0) {
         g_show_shortcuts = 1;
     }
+    (void)theme_get(&g_theme);
     struct win_info win;
     if (win_create(290, 170, 420, 280, "About BrunOS", &win) < 0) {
         return 1;
@@ -125,6 +133,7 @@ int main(int argc, char **argv) {
         struct win_event ev;
         int64_t r = win_wait_event(win.id, &ev, 250);
         if (r < 0) break;
+        int need_redraw = 0;
         if (r == 1) {
             if (ev.type == WIN_EV_CLOSE) break;
             if (ev.type == WIN_EV_KEY_DOWN &&
@@ -135,8 +144,7 @@ int main(int argc, char **argv) {
                 ev.mouse_y >= 238 && ev.mouse_y < 268) {
                 if (ev.mouse_x >= 16 && ev.mouse_x < 130) {
                     g_show_shortcuts = !g_show_shortcuts;
-                    draw_about(&win);
-                    (void)win_present(win.id, NULL);
+                    need_redraw = 1;
                 } else if (ev.mouse_x >= 180 && ev.mouse_x < 304) {
                     (void)spawn("/initrd/bin/hwinfo.elf", NULL);
                 } else if (ev.mouse_x >= 314 && ev.mouse_x < 404) {
@@ -144,9 +152,17 @@ int main(int argc, char **argv) {
                 }
             }
         }
+        struct brunos_theme nt;
+        if (theme_get(&nt) == 0 && nt.generation != g_theme.generation) {
+            g_theme = nt;
+            need_redraw = 1;
+        }
         struct brunos_sysinfo info;
         if (!g_show_shortcuts && sysinfo(&info) == 0 && (info.uptime_ms / 1000ULL) != last_sec) {
             last_sec = info.uptime_ms / 1000ULL;
+            need_redraw = 1;
+        }
+        if (need_redraw) {
             draw_about(&win);
             (void)win_present(win.id, NULL);
         }

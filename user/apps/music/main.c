@@ -4,6 +4,7 @@
 #include <brunos/input.h>
 #include <brunos/syscall.h>
 #include <brunos/sysinfo.h>
+#include <brunos/theme.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -18,19 +19,21 @@
 #define WIN_H       440
 #define TASKBAR_H   38
 
-#define COL_BG      0x00111827u
-#define COL_PANEL   0x000F172Au
-#define COL_CARD    0x001E293Bu
-#define COL_BORDER  0x00334155u
+static struct brunos_theme g_theme;
+
+#define COL_BG      (g_theme.win_bg)
+#define COL_PANEL   (g_theme.panel_bg)
+#define COL_CARD    (theme_blend(g_theme.win_bg, g_theme.panel_bg, 50u))
+#define COL_BORDER  (g_theme.border_inactive)
 #define COL_TEAL    0x000D9488u
 #define COL_TEAL_HI 0x0014B8A6u
-#define COL_BTN     0x00263549u
-#define COL_SEL     0x000F766Eu
-#define COL_TEXT    0x00F1F5F9u
-#define COL_MUTED   0x0094A3B8u
-#define COL_DIR     0x00FBBF24u
-#define COL_OK      0x004ADE80u
-#define COL_ERR     0x00F87171u
+#define COL_BTN     (g_theme.btn_bg)
+#define COL_SEL     (g_theme.accent)
+#define COL_TEXT    (g_theme.text_primary)
+#define COL_MUTED   (g_theme.text_muted)
+#define COL_DIR     (theme_luma(g_theme.panel_bg) >= 145u ? 0x00B45309u : 0x00FBBF24u)
+#define COL_OK      (theme_luma(g_theme.panel_bg) >= 145u ? 0x0015803Du : 0x004ADE80u)
+#define COL_ERR     (theme_luma(g_theme.panel_bg) >= 145u ? 0x00B91C1Cu : 0x00F87171u)
 
 #define MAX_ENTRIES 128
 #define LIST_X      16
@@ -88,7 +91,7 @@ static uint32_t g_total_ms = 0;
 static uint32_t g_pos_ms = 0;
 static uint32_t g_last_ui_sec = UINT32_MAX;
 static char g_status[80] = "Ready";
-static uint32_t g_status_col = COL_MUTED;
+static uint32_t g_status_col = 0x0094A3B8u;
 
 /* WAV state */
 static uint64_t g_wav_data_off = 0;
@@ -819,6 +822,7 @@ static void toggle_play_pause(void) {
 }
 
 int main(void) {
+    (void)theme_get(&g_theme);
     struct brunos_sysinfo si;
     memset(&si, 0, sizeof(si));
     (void)sysinfo(&si);
@@ -971,6 +975,11 @@ int main(void) {
             }
         }
 
+        struct brunos_theme nt;
+        if (theme_get(&nt) == 0 && nt.generation != g_theme.generation) {
+            g_theme = nt;
+            dirty = true;
+        }
         if (dirty) {
             render();
         } else {

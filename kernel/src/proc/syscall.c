@@ -29,6 +29,7 @@
 #include "uapi/input_diag.h"
 #include "uapi/proc.h"
 #include "uapi/sysinfo.h"
+#include "uapi/theme.h"
 #include "uapi/time.h"
 
 #define IA32_EFER_MSR           0xC0000080u
@@ -859,6 +860,26 @@ int64_t syscall_dispatch(struct syscall_frame *frame) {
                 kfree(ksnap);
                 ret = 0;
             }
+        }
+        break;
+    }
+    case SYS_THEME_CTL: {
+        struct vmm_space *space = thread_current_space();
+        uint32_t op = (uint32_t)arg1;
+        struct brunos_theme *user_t = (struct brunos_theme *)(uintptr_t)arg2;
+        if (!vmm_validate_user_range(space, user_t, sizeof(*user_t), op == THEME_OP_GET)) {
+            ret = -BRUNOS_EFAULT;
+        } else if (op == THEME_OP_GET) {
+            struct brunos_theme kt;
+            gui_theme_get(&kt);
+            memcpy(user_t, &kt, sizeof(kt));
+            ret = 0;
+        } else if (op == THEME_OP_SET) {
+            struct brunos_theme kt;
+            memcpy(&kt, user_t, sizeof(kt));
+            ret = gui_theme_set(&kt);
+        } else {
+            ret = -BRUNOS_EINVAL;
         }
         break;
     }

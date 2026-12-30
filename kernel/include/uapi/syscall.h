@@ -39,6 +39,7 @@
 #define SYS_HWINFO        35
 #define SYS_INPUT_DIAG    36
 #define SYS_PROC_LIST     37
+#define SYS_THEME_CTL     38
 
 #define BRUNOS_ENOENT       2
 #define BRUNOS_ENOEXEC      8
